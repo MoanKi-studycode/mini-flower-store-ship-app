@@ -11,15 +11,20 @@ PROMPTS_BY_ISSUE.md
 # ==============================================================================
 .env
 .env.*
+*.env
 !.env.example
+!*.env.example
+dart_defines*.json
 **/google-services.json
 **/GoogleService-Info.plist
 **/key.properties
 *.jks
 *.keystore
 *.p12
+*.p8
 *.pem
 *.key
+*.secret
 *service-account*.json
 *firebase-adminsdk*.json
 
@@ -27,6 +32,7 @@ PROMPTS_BY_ISSUE.md
 # Firebase CLI & Emulator Artifacts
 # ==============================================================================
 .firebase/
+firebase-export-*/
 firebase-debug.log*
 firestore-debug.log*
 ui-debug.log*
@@ -55,6 +61,7 @@ pnpm-debug.log*
 .packages
 .pub-cache/
 .pub/
+.gradle/
 build/
 coverage/
 *.apk
@@ -62,7 +69,9 @@ coverage/
 *.ap_
 **/android/local.properties
 **/android/.gradle/
+**/android/.cxx/
 **/android/captures/
+**/android/app/build/
 **/android/app/debug/
 **/android/app/profile/
 **/android/app/release/
