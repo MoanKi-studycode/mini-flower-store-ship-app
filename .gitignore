@@ -1,3 +1,80 @@
+# ==============================================================================
+# Internal AI / Planning Documents (not tracked on GitHub)
+# ==============================================================================
 AGENTS.md
 IMPLEMENTATION_PLAN.md
 PROMPTS_WORKFLOW.md
+PROMPTS_BY_ISSUE.md
+
+# ==============================================================================
+# Secrets, Environment Variables & Signing Credentials
+# ==============================================================================
+.env
+.env.*
+!.env.example
+**/google-services.json
+**/GoogleService-Info.plist
+**/key.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+
+# ==============================================================================
+# Firebase CLI & Emulator Artifacts
+# ==============================================================================
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+pubsub-debug.log*
+database-debug.log*
+
+# ==============================================================================
+# Node.js / TypeScript (Cloud Functions)
+# ==============================================================================
+node_modules/
+functions/lib/
+functions/coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.eslintcache
+*.tsbuildinfo
+
+# ==============================================================================
+# Flutter / Dart / Android Build Artifacts
+# ==============================================================================
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+*.apk
+*.aab
+*.ap_
+**/android/local.properties
+**/android/.gradle/
+**/android/captures/
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+
+# ==============================================================================
+# IDE & OS Files
+# ==============================================================================
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+desktop.ini
