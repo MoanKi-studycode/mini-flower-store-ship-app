@@ -193,8 +193,9 @@ export function buildNewOrderNotification(
 export function buildOrderCancelledAlert(
   orderId: string,
   order: OrderDocument,
+  fallbackAddress?: string,
 ): { alertMessage: string; notification: FcmNotificationContent } {
-  const rawAddress = order.addressText?.trim();
+  const rawAddress = order.addressText?.trim() || fallbackAddress?.trim();
   const address = rawAddress
     ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
     : 'Chưa có địa chỉ';
@@ -233,8 +234,13 @@ export function buildOrderUpdatedAlert(
     : 'Chưa có địa chỉ';
   const summary =
     changedFields.length > 0 ? changedFields.join(', ') : 'băng chữ/thông tin';
+  const rawBanner = order.bannerText?.trim();
+  const bannerDetail =
+    changedFields.includes('băng chữ') && rawBanner
+      ? ` ("${truncateText(rawBanner, MAX_BANNER_LENGTH)}")`
+      : '';
 
-  const alertMessage = `CHÚ Ý: Đơn ${address} vừa được cập nhật ${summary}!`;
+  const alertMessage = `CHÚ Ý: Đơn ${address} vừa được cập nhật ${summary}${bannerDetail}!`;
 
   return {
     alertMessage,
@@ -287,6 +293,8 @@ export async function sendFcmToMemberToken(
     return { sent: false, tokenCleared: false, errorCode: null };
   }
 
+  const isUrgent = content.channelId === URGENT_ALERT_CHANNEL_ID;
+
   try {
     await messaging.send({
       token,
@@ -299,6 +307,13 @@ export async function sendFcmToMemberToken(
         notification: {
           channelId: content.channelId,
           sound: 'default',
+          ...(isUrgent
+            ? {
+                priority: 'max' as const,
+                color: '#D32F2F',
+                visibility: 'public' as const,
+              }
+            : {}),
         },
       },
       data: content.data,

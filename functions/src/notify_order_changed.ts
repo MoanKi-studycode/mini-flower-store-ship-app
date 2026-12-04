@@ -67,6 +67,18 @@ export function detectDeliveringOrderChanges(
   return changedLabels;
 }
 
+export function isSelfAlertUpdateOnly(
+  before: OrderDocument,
+  after: OrderDocument,
+): boolean {
+  return (
+    before.status === after.status &&
+    normalizeOptionalString(before.lastAlertMessage) !==
+      normalizeOptionalString(after.lastAlertMessage) &&
+    detectDeliveringOrderChanges(before, after).length === 0
+  );
+}
+
 export async function handleOrderChangedWhileDelivering(
   orderId: string,
   before: OrderDocument | undefined,
@@ -97,14 +109,24 @@ export async function handleOrderChangedWhileDelivering(
     };
   }
 
+  // Explicit infinite-loop barrier: ignore echoes triggered when this function
+  // itself writes `lastAlertMessage`.
+  if (isSelfAlertUpdateOnly(before, after)) {
+    return {
+      action: 'SKIPPED',
+      sent: false,
+      alertMessageUpdated: false,
+      tokenCleared: false,
+      reason: 'SELF_ALERT_UPDATE_ONLY',
+    };
+  }
+
   const isCancelled = after.status === 'CANCELLED';
   const changedFields =
     after.status === 'DELIVERING'
       ? detectDeliveringOrderChanges(before, after)
       : [];
 
-  // Primary infinite-loop guard: updates to unrelated fields (including
-  // `lastAlertMessage` written by this trigger itself) exit immediately.
   if (!isCancelled && changedFields.length === 0) {
     return {
       action: 'SKIPPED',
@@ -123,92 +145,106 @@ export async function handleOrderChangedWhileDelivering(
     : after.assignedTo?.trim() || before.assignedTo?.trim() || null;
 
   const { alertMessage, notification } = isCancelled
-    ? buildOrderCancelledAlert(orderId, after)
+    ? buildOrderCancelledAlert(orderId, after, before.addressText)
     : buildOrderUpdatedAlert(orderId, after, changedFields);
 
   const action: NotifyOrderChangedResult['action'] = isCancelled
     ? 'CANCELLED_ALERT'
     : 'UPDATED_ALERT';
 
-  // Persist lastAlertMessage for the red banner on delivery_map, skipping
-  // redundant writes if identical to prevent unnecessary re-triggers.
-  let alertMessageUpdated = false;
-  if (after.lastAlertMessage !== alertMessage) {
+  // Run lastAlertMessage persistence in parallel with urgent FCM delivery
+  // so red push alerts reach the shipper with minimal latency.
+  const persistAlertTask = (async (): Promise<boolean> => {
+    if (after.lastAlertMessage === alertMessage) {
+      return false;
+    }
     try {
       await db
         .collection(ORDERS_COLLECTION)
         .doc(orderId)
         .update({ lastAlertMessage: alertMessage });
-      alertMessageUpdated = true;
+      return true;
     } catch (updateError) {
       logger.error('Failed to update lastAlertMessage on order', {
         orderId,
         updateError,
       });
+      return false;
     }
-  }
+  })();
 
-  if (!targetUid) {
-    logger.warn('Order changed while delivering without assignedTo', {
-      orderId,
-      action,
-    });
-    return {
-      action,
-      sent: false,
-      alertMessageUpdated,
-      tokenCleared: false,
-      reason: 'NO_ASSIGNED_SHIPPER',
-    };
-  }
+  const sendAlertTask = (async (): Promise<{
+    sent: boolean;
+    tokenCleared: boolean;
+    reason?: string;
+  }> => {
+    if (!targetUid) {
+      logger.warn('Order changed while delivering without assignedTo', {
+        orderId,
+        action,
+      });
+      return {
+        sent: false,
+        tokenCleared: false,
+        reason: 'NO_ASSIGNED_SHIPPER',
+      };
+    }
 
-  const memberSnap = await db
-    .collection(FAMILY_MEMBERS_COLLECTION)
-    .doc(targetUid)
-    .get();
+    const memberSnap = await db
+      .collection(FAMILY_MEMBERS_COLLECTION)
+      .doc(targetUid)
+      .get();
 
-  if (!memberSnap.exists) {
-    logger.warn('Assigned shipper document not found for urgent alert', {
-      orderId,
+    if (!memberSnap.exists) {
+      logger.warn('Assigned shipper document not found for urgent alert', {
+        orderId,
+        targetUid,
+      });
+      return {
+        sent: false,
+        tokenCleared: false,
+        reason: 'ASSIGNEE_NOT_FOUND',
+      };
+    }
+
+    const member = memberSnap.data() as FamilyMemberDocument | undefined;
+    if (member?.isActive !== true) {
+      logger.info('Skipping urgent alert: assigned shipper inactive', {
+        orderId,
+        targetUid,
+      });
+      return {
+        sent: false,
+        tokenCleared: false,
+        reason: 'ASSIGNEE_INACTIVE',
+      };
+    }
+
+    const sendResult = await sendFcmToMemberToken(
+      db,
+      messaging,
       targetUid,
-    });
-    return {
-      action,
-      sent: false,
-      alertMessageUpdated,
-      tokenCleared: false,
-      reason: 'ASSIGNEE_NOT_FOUND',
-    };
-  }
+      member.fcmToken,
+      notification,
+    );
 
-  const member = memberSnap.data() as FamilyMemberDocument | undefined;
-  if (member?.isActive !== true) {
-    logger.info('Skipping urgent alert: assigned shipper inactive', {
-      orderId,
-      targetUid,
-    });
     return {
-      action,
-      sent: false,
-      alertMessageUpdated,
-      tokenCleared: false,
-      reason: 'ASSIGNEE_INACTIVE',
+      sent: sendResult.sent,
+      tokenCleared: sendResult.tokenCleared,
+      reason: sendResult.sent ? undefined : (sendResult.errorCode ?? 'EMPTY_TOKEN'),
     };
-  }
+  })();
 
-  const sendResult = await sendFcmToMemberToken(
-    db,
-    messaging,
-    targetUid,
-    member.fcmToken,
-    notification,
-  );
+  const [alertMessageUpdated, pushOutcome] = await Promise.all([
+    persistAlertTask,
+    sendAlertTask,
+  ]);
 
   return {
     action,
-    sent: sendResult.sent,
+    sent: pushOutcome.sent,
     alertMessageUpdated,
-    tokenCleared: sendResult.tokenCleared,
-    reason: sendResult.sent ? undefined : (sendResult.errorCode ?? 'EMPTY_TOKEN'),
+    tokenCleared: pushOutcome.tokenCleared,
+    reason: pushOutcome.reason,
   };
 }
