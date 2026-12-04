@@ -47,6 +47,13 @@ service cloud.firestore {
       return paymentStatus in ['PAID_TRANSFER', 'UNPAID'];
     }
 
+    function isValidPaymentAndCod(paymentStatus, codAmount) {
+      return isValidPaymentStatus(paymentStatus)
+        && codAmount is int
+        && codAmount >= 0
+        && (paymentStatus != 'PAID_TRANSFER' || codAmount == 0);
+    }
+
     function isValidLatLng(lat, lng) {
       return (lat is int || lat is float)
         && (lng is int || lng is float)
@@ -54,7 +61,26 @@ service cloud.firestore {
         && lng >= -180 && lng <= 180;
     }
 
-    function isValidNewOrder(data) {
+    function hasValidOptionalLatLng(data) {
+      return !data.keys().hasAny(['lat', 'lng'])
+        || (data.keys().hasAll(['lat', 'lng'])
+            && ((data.lat == null && data.lng == null)
+                || isValidLatLng(data.lat, data.lng)));
+    }
+
+    function hasValidOptionalCoordSource(data) {
+      return !data.keys().hasAny(['coordSource'])
+        || data.coordSource == null
+        || isValidCoordSource(data.coordSource);
+    }
+
+    function isValidExpireAtWindow(createdAt, expireAt) {
+      return expireAt is timestamp
+        && expireAt >= createdAt + duration.value(14, 'd')
+        && expireAt <= createdAt + duration.value(16, 'd');
+    }
+
+    function isValidNewOrder(orderId, data) {
       return data.keys().hasAll([
           'createdBy',
           'status',
@@ -68,47 +94,44 @@ service cloud.firestore {
           'updatedAt',
           'expireAt'
         ])
+        && (!data.keys().hasAny(['id']) || data.id == orderId)
         && data.createdBy == request.auth.uid
+        && (!data.keys().hasAny(['updatedBy']) || data.updatedBy == null || data.updatedBy == request.auth.uid)
+        && (!data.keys().hasAny(['assignedTo']) || data.assignedTo == null || data.assignedTo is string)
         && data.status == 'PENDING'
         && isValidFlowerType(data.flowerType)
         && data.addressText is string
         && data.addressText.size() > 0
         && isValidDeliveryTimeMode(data.deliveryTimeMode)
         && data.scheduledAt is timestamp
-        && isValidPaymentStatus(data.paymentStatus)
-        && data.codAmount is int
-        && data.codAmount >= 0
+        && isValidPaymentAndCod(data.paymentStatus, data.codAmount)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && data.expireAt is timestamp
-        && data.expireAt > data.createdAt
-        && (!data.keys().hasAny(['coordSource']) || data.coordSource == null || isValidCoordSource(data.coordSource))
-        && ((!data.keys().hasAny(['lat']) && !data.keys().hasAny(['lng']))
-            || (data.lat == null && data.lng == null)
-            || isValidLatLng(data.lat, data.lng));
+        && isValidExpireAtWindow(data.createdAt, data.expireAt)
+        && hasValidOptionalCoordSource(data)
+        && hasValidOptionalLatLng(data);
     }
 
     function isValidOrderUpdate(oldData, newData) {
       return newData.createdAt == oldData.createdAt
         && newData.createdBy == oldData.createdBy
         && newData.expireAt == oldData.expireAt
+        && (!oldData.keys().hasAny(['id']) || (newData.keys().hasAny(['id']) && newData.id == oldData.id))
+        && (!newData.diff(oldData).affectedKeys().hasAny(['updatedBy'])
+            || (newData.keys().hasAny(['updatedBy']) && newData.updatedBy == request.auth.uid))
         && isValidOrderStatus(newData.status)
         && isValidFlowerType(newData.flowerType)
         && newData.addressText is string
         && newData.addressText.size() > 0
         && isValidDeliveryTimeMode(newData.deliveryTimeMode)
         && newData.scheduledAt is timestamp
-        && isValidPaymentStatus(newData.paymentStatus)
-        && newData.codAmount is int
-        && newData.codAmount >= 0
+        && isValidPaymentAndCod(newData.paymentStatus, newData.codAmount)
         && newData.updatedAt is timestamp
-        && (!newData.keys().hasAny(['coordSource']) || newData.coordSource == null || isValidCoordSource(newData.coordSource))
-        && ((!newData.keys().hasAny(['lat']) && !newData.keys().hasAny(['lng']))
-            || (newData.lat == null && newData.lng == null)
-            || isValidLatLng(newData.lat, newData.lng));
+        && hasValidOptionalCoordSource(newData)
+        && hasValidOptionalLatLng(newData);
     }
 
-    function isValidSavedPlace(data) {
+    function isValidSavedPlace(placeId, data) {
       return data.keys().hasAll([
           'placeName',
           'addressText',
@@ -116,28 +139,37 @@ service cloud.firestore {
           'lng',
           'updatedAt'
         ])
+        && (!data.keys().hasAny(['id']) || data.id == placeId)
         && data.placeName is string
         && data.placeName.size() > 0
         && data.addressText is string
         && data.addressText.size() > 0
         && isValidLatLng(data.lat, data.lng)
         && data.updatedAt is timestamp
-        && (!data.keys().hasAny(['coordSource']) || data.coordSource == null || isValidCoordSource(data.coordSource));
+        && hasValidOptionalCoordSource(data)
+        && (!data.keys().hasAny(['searchKeywords'])
+            || (data.searchKeywords is list && data.searchKeywords.size() <= 50));
     }
 
     // =========================================================================
     // Collection: family_members/{uid} (No TTL)
     // =========================================================================
     match /family_members/{uid} {
-      allow read: if isActiveFamilyMember()
+      allow get: if isActiveFamilyMember()
         || (isSignedIn() && request.auth.uid == uid);
+
+      allow list: if isActiveFamilyMember();
 
       // Members may only refresh their own FCM token; account provisioning
       // and isActive toggles are performed via Firebase Console / Admin SDK.
       allow update: if isActiveFamilyMember()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmToken', 'updatedAt'])
-        && (request.resource.data.fcmToken == null || request.resource.data.fcmToken is string);
+        && (!request.resource.data.keys().hasAny(['fcmToken'])
+            || request.resource.data.fcmToken == null
+            || request.resource.data.fcmToken is string)
+        && (!request.resource.data.keys().hasAny(['updatedAt'])
+            || request.resource.data.updatedAt is timestamp);
 
       allow create, delete: if false;
     }
@@ -149,7 +181,7 @@ service cloud.firestore {
       allow read: if isActiveFamilyMember();
 
       allow create: if isActiveFamilyMember()
-        && isValidNewOrder(request.resource.data);
+        && isValidNewOrder(orderId, request.resource.data);
 
       allow update: if isActiveFamilyMember()
         && isValidOrderUpdate(resource.data, request.resource.data);
@@ -166,10 +198,10 @@ service cloud.firestore {
       allow read: if isActiveFamilyMember();
 
       allow create: if isActiveFamilyMember()
-        && isValidSavedPlace(request.resource.data);
+        && isValidSavedPlace(placeId, request.resource.data);
 
       allow update: if isActiveFamilyMember()
-        && isValidSavedPlace(request.resource.data);
+        && isValidSavedPlace(placeId, request.resource.data);
 
       allow delete: if isActiveFamilyMember();
     }
