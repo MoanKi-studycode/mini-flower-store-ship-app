@@ -1,0 +1,216 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/family_members/$(uid);
+    }
+
+    function isActiveFamilyMember() {
+      return isSignedIn()
+        && exists(memberPath(request.auth.uid))
+        && get(memberPath(request.auth.uid)).data.isActive == true;
+    }
+
+    function isValidOrderStatus(status) {
+      return status in ['PENDING', 'DELIVERING', 'DELIVERED', 'CANCELLED'];
+    }
+
+    function isValidFlowerType(flowerType) {
+      return flowerType in ['BOUQUET', 'BASKET', 'STAND', 'WREATH'];
+    }
+
+    function isValidCoordSource(coordSource) {
+      return coordSource in [
+        'ZALO_LINK',
+        'MAP_SEARCH',
+        'SAVED_PLACE',
+        'SHIPPER_VERIFIED',
+        'MANUAL_PIN'
+      ];
+    }
+
+    function isValidDeliveryTimeMode(mode) {
+      return mode in ['NOW', 'IN_15M', 'IN_30M', 'EARLY_MORNING', 'CUSTOM'];
+    }
+
+    function isValidPaymentStatus(paymentStatus) {
+      return paymentStatus in ['PAID_TRANSFER', 'UNPAID'];
+    }
+
+    function isValidPaymentAndCod(paymentStatus, codAmount) {
+      return isValidPaymentStatus(paymentStatus)
+        && codAmount is int
+        && codAmount >= 0
+        && (paymentStatus != 'PAID_TRANSFER' || codAmount == 0);
+    }
+
+    function isValidLatLng(lat, lng) {
+      return (lat is int || lat is float)
+        && (lng is int || lng is float)
+        && lat >= -90 && lat <= 90
+        && lng >= -180 && lng <= 180;
+    }
+
+    function hasValidOptionalLatLng(data) {
+      return !data.keys().hasAny(['lat', 'lng'])
+        || (data.keys().hasAll(['lat', 'lng'])
+            && ((data.lat == null && data.lng == null)
+                || isValidLatLng(data.lat, data.lng)));
+    }
+
+    function hasValidOptionalCoordSource(data) {
+      return !data.keys().hasAny(['coordSource'])
+        || data.coordSource == null
+        || isValidCoordSource(data.coordSource);
+    }
+
+    function isValidExpireAtWindow(createdAt, expireAt) {
+      return expireAt is timestamp
+        && expireAt >= createdAt + duration.value(14, 'd')
+        && expireAt <= createdAt + duration.value(16, 'd');
+    }
+
+    function isValidNewOrder(orderId, data) {
+      return data.keys().hasAll([
+          'createdBy',
+          'status',
+          'flowerType',
+          'addressText',
+          'deliveryTimeMode',
+          'scheduledAt',
+          'paymentStatus',
+          'codAmount',
+          'createdAt',
+          'updatedAt',
+          'expireAt'
+        ])
+        && (!data.keys().hasAny(['id']) || data.id == orderId)
+        && data.createdBy == request.auth.uid
+        && (!data.keys().hasAny(['updatedBy']) || data.updatedBy == null || data.updatedBy == request.auth.uid)
+        && (!data.keys().hasAny(['assignedTo']) || data.assignedTo == null || data.assignedTo is string)
+        && data.status == 'PENDING'
+        && isValidFlowerType(data.flowerType)
+        && data.addressText is string
+        && data.addressText.size() > 0
+        && isValidDeliveryTimeMode(data.deliveryTimeMode)
+        && data.scheduledAt is timestamp
+        && isValidPaymentAndCod(data.paymentStatus, data.codAmount)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isValidExpireAtWindow(data.createdAt, data.expireAt)
+        && hasValidOptionalCoordSource(data)
+        && hasValidOptionalLatLng(data);
+    }
+
+    function isValidOrderUpdate(oldData, newData) {
+      return newData.createdAt == oldData.createdAt
+        && newData.createdBy == oldData.createdBy
+        && newData.expireAt == oldData.expireAt
+        && (!oldData.keys().hasAny(['id']) || (newData.keys().hasAny(['id']) && newData.id == oldData.id))
+        && (!newData.diff(oldData).affectedKeys().hasAny(['updatedBy'])
+            || (newData.keys().hasAny(['updatedBy']) && newData.updatedBy == request.auth.uid))
+        && isValidOrderStatus(newData.status)
+        && isValidFlowerType(newData.flowerType)
+        && newData.addressText is string
+        && newData.addressText.size() > 0
+        && isValidDeliveryTimeMode(newData.deliveryTimeMode)
+        && newData.scheduledAt is timestamp
+        && isValidPaymentAndCod(newData.paymentStatus, newData.codAmount)
+        && newData.updatedAt is timestamp
+        && hasValidOptionalCoordSource(newData)
+        && hasValidOptionalLatLng(newData);
+    }
+
+    function isValidSavedPlace(placeId, data) {
+      return data.keys().hasAll([
+          'placeName',
+          'addressText',
+          'lat',
+          'lng',
+          'updatedAt'
+        ])
+        && (!data.keys().hasAny(['id']) || data.id == placeId)
+        && data.placeName is string
+        && data.placeName.size() > 0
+        && data.addressText is string
+        && data.addressText.size() > 0
+        && isValidLatLng(data.lat, data.lng)
+        && data.updatedAt is timestamp
+        && hasValidOptionalCoordSource(data)
+        && (!data.keys().hasAny(['searchKeywords'])
+            || (data.searchKeywords is list && data.searchKeywords.size() <= 50));
+    }
+
+    // =========================================================================
+    // Collection: family_members/{uid} (No TTL)
+    // =========================================================================
+    match /family_members/{uid} {
+      allow get: if isActiveFamilyMember()
+        || (isSignedIn() && request.auth.uid == uid);
+
+      allow list: if isActiveFamilyMember();
+
+      // Members may only refresh their own FCM token; account provisioning
+      // and isActive toggles are performed via Firebase Console / Admin SDK.
+      allow update: if isActiveFamilyMember()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmToken', 'updatedAt'])
+        && (!request.resource.data.keys().hasAny(['fcmToken'])
+            || request.resource.data.fcmToken == null
+            || request.resource.data.fcmToken is string)
+        && (!request.resource.data.keys().hasAny(['updatedAt'])
+            || request.resource.data.updatedAt is timestamp);
+
+      allow create, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: orders/{orderId} (Firestore TTL Policy on expireAt: +15 days)
+    // =========================================================================
+    match /orders/{orderId} {
+      allow read: if isActiveFamilyMember();
+
+      allow create: if isActiveFamilyMember()
+        && isValidNewOrder(orderId, request.resource.data);
+
+      allow update: if isActiveFamilyMember()
+        && isValidOrderUpdate(resource.data, request.resource.data);
+
+      // Orders are cancelled via status = 'CANCELLED' and purged automatically
+      // by Firestore TTL Policy after 15 days.
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: saved_places/{placeId} (No TTL - Retained long-term)
+    // =========================================================================
+    match /saved_places/{placeId} {
+      allow read: if isActiveFamilyMember();
+
+      allow create: if isActiveFamilyMember()
+        && isValidSavedPlace(placeId, request.resource.data);
+
+      allow update: if isActiveFamilyMember()
+        && isValidSavedPlace(placeId, request.resource.data);
+
+      allow delete: if isActiveFamilyMember();
+    }
+
+    // =========================================================================
+    // Default Deny All Other Collections
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
