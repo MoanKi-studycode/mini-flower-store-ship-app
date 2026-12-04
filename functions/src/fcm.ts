@@ -5,6 +5,7 @@ import {
   FAMILY_MEMBERS_COLLECTION,
   INVALID_FCM_TOKEN_ERROR_CODES,
   NEW_ORDER_CHANNEL_ID,
+  URGENT_ALERT_CHANNEL_ID,
   VIETNAM_TIMEZONE,
 } from './constants';
 import type {
@@ -185,6 +186,69 @@ export function buildNewOrderNotification(
       createdBy: order.createdBy ?? '',
       deliveryTimeMode: order.deliveryTimeMode ?? '',
       addressText: address,
+    },
+  };
+}
+
+export function buildOrderCancelledAlert(
+  orderId: string,
+  order: OrderDocument,
+): { alertMessage: string; notification: FcmNotificationContent } {
+  const rawAddress = order.addressText?.trim();
+  const address = rawAddress
+    ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
+    : 'Chưa có địa chỉ';
+  const rawReason = order.cancelReason?.trim();
+  const reason = rawReason
+    ? truncateText(rawReason, MAX_BANNER_LENGTH)
+    : 'Không ghi lý do';
+
+  const alertMessage = `KHẨN: Đơn ${address} ĐÃ BỊ HỦY — Lý do: ${reason}`;
+
+  return {
+    alertMessage,
+    notification: {
+      title: 'KHẨN: ĐƠN ĐANG GIAO ĐÃ BỊ HỦY',
+      body: alertMessage,
+      channelId: URGENT_ALERT_CHANNEL_ID,
+      data: {
+        type: 'ORDER_CANCELLED_WHILE_DELIVERING',
+        orderId,
+        alertMessage,
+        cancelReason: reason,
+        addressText: address,
+      },
+    },
+  };
+}
+
+export function buildOrderUpdatedAlert(
+  orderId: string,
+  order: OrderDocument,
+  changedFields: string[],
+): { alertMessage: string; notification: FcmNotificationContent } {
+  const rawAddress = order.addressText?.trim();
+  const address = rawAddress
+    ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
+    : 'Chưa có địa chỉ';
+  const summary =
+    changedFields.length > 0 ? changedFields.join(', ') : 'băng chữ/thông tin';
+
+  const alertMessage = `CHÚ Ý: Đơn ${address} vừa được cập nhật ${summary}!`;
+
+  return {
+    alertMessage,
+    notification: {
+      title: 'CHÚ Ý: ĐƠN ĐANG GIAO VỪA CẬP NHẬT',
+      body: alertMessage,
+      channelId: URGENT_ALERT_CHANNEL_ID,
+      data: {
+        type: 'ORDER_UPDATED_WHILE_DELIVERING',
+        orderId,
+        alertMessage,
+        changedFields: changedFields.join(','),
+        addressText: address,
+      },
     },
   };
 }
