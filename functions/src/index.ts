@@ -1,6 +1,13 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { setGlobalOptions } from 'firebase-functions/v2';
-import { FUNCTIONS_REGION, MAX_INSTANCES } from './constants';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
+import {
+  FUNCTIONS_REGION,
+  MAX_INSTANCES,
+  ORDERS_COLLECTION,
+} from './constants';
+import { handleNewOrder } from './notify_new_order';
+import type { OrderDocument } from './types';
 
 // Lock Cloud Functions v2 region close to Vietnam and cap instances for $1 budget guard.
 setGlobalOptions({
@@ -12,5 +19,13 @@ if (getApps().length === 0) {
   initializeApp();
 }
 
-// Cloud Function triggers `notifyNewOrder` (#6) and
-// `notifyOrderChangedWhileDelivering` (#7) will be exported here.
+export const notifyNewOrder = onDocumentCreated(
+  `${ORDERS_COLLECTION}/{orderId}`,
+  async (event) => {
+    const orderId = event.params.orderId;
+    const order = event.data?.data() as OrderDocument | undefined;
+    await handleNewOrder(orderId, order);
+  },
+);
+
+// Trigger `notifyOrderChangedWhileDelivering` (#7) will be exported here.
