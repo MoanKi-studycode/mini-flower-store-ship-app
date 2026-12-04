@@ -16,6 +16,7 @@ import type { FamilyMemberDocument, OrderDocument } from './types';
 export interface NewOrderDependencies {
   db: Firestore;
   messaging: Messaging;
+  now?: Date;
 }
 
 export interface NotifyNewOrderResult {
@@ -40,11 +41,25 @@ export async function handleNewOrder(
     };
   }
 
+  if (order.status && order.status !== 'PENDING') {
+    logger.info('Skipping notifyNewOrder: non-pending order status', {
+      orderId,
+      status: order.status,
+    });
+    return {
+      mode: 'SKIPPED',
+      sentCount: 0,
+      clearedTokenUids: [],
+      reason: 'NON_PENDING_ORDER',
+    };
+  }
+
   const db = deps?.db ?? getFirestore();
   const messaging = deps?.messaging ?? getMessaging();
+  const now = deps?.now ?? new Date();
   const createdBy = order.createdBy?.trim() || null;
   const assignedTo = order.assignedTo?.trim() || null;
-  const notification = buildNewOrderNotification(orderId, order);
+  const notification = buildNewOrderNotification(orderId, order, now);
 
   // Case 1: Order assigned to a specific family member.
   if (assignedTo) {
@@ -115,14 +130,12 @@ export async function handleNewOrder(
     .where('isActive', '==', true)
     .get();
 
-  const candidateMembers = activeSnap.docs
-    .map((doc) => ({
-      uid: doc.id,
-      data: doc.data() as FamilyMemberDocument,
-    }))
-    .filter(({ uid }) => !createdBy || uid !== createdBy);
+  const allActiveMembers = activeSnap.docs.map((doc) => ({
+    uid: doc.id,
+    data: doc.data() as FamilyMemberDocument,
+  }));
 
-  if (activeSnap.empty && !createdBy) {
+  if (allActiveMembers.length === 0 && !createdBy) {
     const sent = await sendFcmToTopic(
       messaging,
       FAMILY_SHIPPERS_TOPIC,
@@ -133,6 +146,22 @@ export async function handleNewOrder(
       sentCount: sent ? 1 : 0,
       clearedTokenUids: [],
     };
+  }
+
+  // Pre-seed seenTokens with the creator's device token so the creator is
+  // never buzzed even if two accounts share a physical phone.
+  const seenTokens = new Set<string>();
+  const candidateMembers: Array<{ uid: string; data: FamilyMemberDocument }> = [];
+
+  for (const member of allActiveMembers) {
+    if (createdBy && member.uid === createdBy) {
+      const creatorToken = normalizeToken(member.data.fcmToken);
+      if (creatorToken) {
+        seenTokens.add(creatorToken);
+      }
+      continue;
+    }
+    candidateMembers.push(member);
   }
 
   if (candidateMembers.length === 0) {
@@ -148,7 +177,6 @@ export async function handleNewOrder(
     };
   }
 
-  const seenTokens = new Set<string>();
   const recipientsWithToken: Array<{ uid: string; token: string }> = [];
 
   for (const candidate of candidateMembers) {

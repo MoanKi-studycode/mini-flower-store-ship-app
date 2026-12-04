@@ -30,6 +30,17 @@ const DELIVERY_MODE_LABELS: Record<DeliveryTimeMode, string> = {
   CUSTOM: 'Hẹn giờ',
 };
 
+const MAX_ADDRESS_LENGTH = 160;
+const MAX_BANNER_LENGTH = 140;
+
+export function truncateText(text: string, maxLength: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  return `${normalized.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
+}
+
 export function toDateOrNull(
   value: TimestampLike | Date | null | undefined,
 ): Date | null {
@@ -55,9 +66,27 @@ export function formatVietnamTime(date: Date): string {
   }).format(date);
 }
 
+export function formatVietnamDayMonth(date: Date): string {
+  return new Intl.DateTimeFormat('vi-VN', {
+    timeZone: VIETNAM_TIMEZONE,
+    day: '2-digit',
+    month: '2-digit',
+  }).format(date);
+}
+
+function getVietnamDateKey(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: VIETNAM_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
 export function formatScheduledTime(
   scheduledAt: TimestampLike | Date | null | undefined,
   deliveryTimeMode?: DeliveryTimeMode,
+  now: Date = new Date(),
 ): string {
   const date = toDateOrNull(scheduledAt);
   const modeLabel = deliveryTimeMode
@@ -70,13 +99,18 @@ export function formatScheduledTime(
 
   if (date) {
     const hhmm = formatVietnamTime(date);
+    const isDifferentDay = getVietnamDateKey(date) !== getVietnamDateKey(now);
+    const timeWithOptionalDate = isDifferentDay
+      ? `${hhmm} ${formatVietnamDayMonth(date)}`
+      : hhmm;
+
     if (deliveryTimeMode === 'EARLY_MORNING') {
-      return `Sáng sớm (${hhmm})`;
+      return `Sáng sớm (${timeWithOptionalDate})`;
     }
     if (deliveryTimeMode === 'IN_15M' || deliveryTimeMode === 'IN_30M') {
-      return `${modeLabel} (${hhmm})`;
+      return `${modeLabel} (${timeWithOptionalDate})`;
     }
-    return hhmm;
+    return timeWithOptionalDate;
   }
 
   return modeLabel ?? 'Chưa rõ giờ giao';
@@ -119,11 +153,20 @@ export function isInvalidTokenError(error: unknown): boolean {
 export function buildNewOrderNotification(
   orderId: string,
   order: OrderDocument,
+  now: Date = new Date(),
 ): FcmNotificationContent {
   const flowerLabel = getFlowerTypeLabel(order.flowerType);
-  const timeLabel = formatScheduledTime(order.scheduledAt, order.deliveryTimeMode);
-  const address = order.addressText?.trim() || 'Chưa có địa chỉ';
-  const banner = order.bannerText?.trim();
+  const timeLabel = formatScheduledTime(
+    order.scheduledAt,
+    order.deliveryTimeMode,
+    now,
+  );
+  const rawAddress = order.addressText?.trim();
+  const address = rawAddress
+    ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
+    : 'Chưa có địa chỉ';
+  const rawBanner = order.bannerText?.trim();
+  const banner = rawBanner ? truncateText(rawBanner, MAX_BANNER_LENGTH) : '';
 
   const title = `Đơn mới: ${flowerLabel} • ${timeLabel}`;
   const bodyParts = [`Địa chỉ: ${address}`];
