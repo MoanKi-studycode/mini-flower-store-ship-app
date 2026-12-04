@@ -1,0 +1,184 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/family_members/$(uid);
+    }
+
+    function isActiveFamilyMember() {
+      return isSignedIn()
+        && exists(memberPath(request.auth.uid))
+        && get(memberPath(request.auth.uid)).data.isActive == true;
+    }
+
+    function isValidOrderStatus(status) {
+      return status in ['PENDING', 'DELIVERING', 'DELIVERED', 'CANCELLED'];
+    }
+
+    function isValidFlowerType(flowerType) {
+      return flowerType in ['BOUQUET', 'BASKET', 'STAND', 'WREATH'];
+    }
+
+    function isValidCoordSource(coordSource) {
+      return coordSource in [
+        'ZALO_LINK',
+        'MAP_SEARCH',
+        'SAVED_PLACE',
+        'SHIPPER_VERIFIED',
+        'MANUAL_PIN'
+      ];
+    }
+
+    function isValidDeliveryTimeMode(mode) {
+      return mode in ['NOW', 'IN_15M', 'IN_30M', 'EARLY_MORNING', 'CUSTOM'];
+    }
+
+    function isValidPaymentStatus(paymentStatus) {
+      return paymentStatus in ['PAID_TRANSFER', 'UNPAID'];
+    }
+
+    function isValidLatLng(lat, lng) {
+      return (lat is int || lat is float)
+        && (lng is int || lng is float)
+        && lat >= -90 && lat <= 90
+        && lng >= -180 && lng <= 180;
+    }
+
+    function isValidNewOrder(data) {
+      return data.keys().hasAll([
+          'createdBy',
+          'status',
+          'flowerType',
+          'addressText',
+          'deliveryTimeMode',
+          'scheduledAt',
+          'paymentStatus',
+          'codAmount',
+          'createdAt',
+          'updatedAt',
+          'expireAt'
+        ])
+        && data.createdBy == request.auth.uid
+        && data.status == 'PENDING'
+        && isValidFlowerType(data.flowerType)
+        && data.addressText is string
+        && data.addressText.size() > 0
+        && isValidDeliveryTimeMode(data.deliveryTimeMode)
+        && data.scheduledAt is timestamp
+        && isValidPaymentStatus(data.paymentStatus)
+        && data.codAmount is int
+        && data.codAmount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.expireAt is timestamp
+        && data.expireAt > data.createdAt
+        && (!data.keys().hasAny(['coordSource']) || data.coordSource == null || isValidCoordSource(data.coordSource))
+        && ((!data.keys().hasAny(['lat']) && !data.keys().hasAny(['lng']))
+            || (data.lat == null && data.lng == null)
+            || isValidLatLng(data.lat, data.lng));
+    }
+
+    function isValidOrderUpdate(oldData, newData) {
+      return newData.createdAt == oldData.createdAt
+        && newData.createdBy == oldData.createdBy
+        && newData.expireAt == oldData.expireAt
+        && isValidOrderStatus(newData.status)
+        && isValidFlowerType(newData.flowerType)
+        && newData.addressText is string
+        && newData.addressText.size() > 0
+        && isValidDeliveryTimeMode(newData.deliveryTimeMode)
+        && newData.scheduledAt is timestamp
+        && isValidPaymentStatus(newData.paymentStatus)
+        && newData.codAmount is int
+        && newData.codAmount >= 0
+        && newData.updatedAt is timestamp
+        && (!newData.keys().hasAny(['coordSource']) || newData.coordSource == null || isValidCoordSource(newData.coordSource))
+        && ((!newData.keys().hasAny(['lat']) && !newData.keys().hasAny(['lng']))
+            || (newData.lat == null && newData.lng == null)
+            || isValidLatLng(newData.lat, newData.lng));
+    }
+
+    function isValidSavedPlace(data) {
+      return data.keys().hasAll([
+          'placeName',
+          'addressText',
+          'lat',
+          'lng',
+          'updatedAt'
+        ])
+        && data.placeName is string
+        && data.placeName.size() > 0
+        && data.addressText is string
+        && data.addressText.size() > 0
+        && isValidLatLng(data.lat, data.lng)
+        && data.updatedAt is timestamp
+        && (!data.keys().hasAny(['coordSource']) || data.coordSource == null || isValidCoordSource(data.coordSource));
+    }
+
+    // =========================================================================
+    // Collection: family_members/{uid} (No TTL)
+    // =========================================================================
+    match /family_members/{uid} {
+      allow read: if isActiveFamilyMember()
+        || (isSignedIn() && request.auth.uid == uid);
+
+      // Members may only refresh their own FCM token; account provisioning
+      // and isActive toggles are performed via Firebase Console / Admin SDK.
+      allow update: if isActiveFamilyMember()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fcmToken', 'updatedAt'])
+        && (request.resource.data.fcmToken == null || request.resource.data.fcmToken is string);
+
+      allow create, delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: orders/{orderId} (Firestore TTL Policy on expireAt: +15 days)
+    // =========================================================================
+    match /orders/{orderId} {
+      allow read: if isActiveFamilyMember();
+
+      allow create: if isActiveFamilyMember()
+        && isValidNewOrder(request.resource.data);
+
+      allow update: if isActiveFamilyMember()
+        && isValidOrderUpdate(resource.data, request.resource.data);
+
+      // Orders are cancelled via status = 'CANCELLED' and purged automatically
+      // by Firestore TTL Policy after 15 days.
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection: saved_places/{placeId} (No TTL - Retained long-term)
+    // =========================================================================
+    match /saved_places/{placeId} {
+      allow read: if isActiveFamilyMember();
+
+      allow create: if isActiveFamilyMember()
+        && isValidSavedPlace(request.resource.data);
+
+      allow update: if isActiveFamilyMember()
+        && isValidSavedPlace(request.resource.data);
+
+      allow delete: if isActiveFamilyMember();
+    }
+
+    // =========================================================================
+    // Default Deny All Other Collections
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
