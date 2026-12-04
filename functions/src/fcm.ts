@@ -5,6 +5,7 @@ import {
   FAMILY_MEMBERS_COLLECTION,
   INVALID_FCM_TOKEN_ERROR_CODES,
   NEW_ORDER_CHANNEL_ID,
+  URGENT_ALERT_CHANNEL_ID,
   VIETNAM_TIMEZONE,
 } from './constants';
 import type {
@@ -189,6 +190,75 @@ export function buildNewOrderNotification(
   };
 }
 
+export function buildOrderCancelledAlert(
+  orderId: string,
+  order: OrderDocument,
+  fallbackAddress?: string,
+): { alertMessage: string; notification: FcmNotificationContent } {
+  const rawAddress = order.addressText?.trim() || fallbackAddress?.trim();
+  const address = rawAddress
+    ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
+    : 'Chưa có địa chỉ';
+  const rawReason = order.cancelReason?.trim();
+  const reason = rawReason
+    ? truncateText(rawReason, MAX_BANNER_LENGTH)
+    : 'Không ghi lý do';
+
+  const alertMessage = `KHẨN: Đơn ${address} ĐÃ BỊ HỦY — Lý do: ${reason}`;
+
+  return {
+    alertMessage,
+    notification: {
+      title: 'KHẨN: ĐƠN ĐANG GIAO ĐÃ BỊ HỦY',
+      body: alertMessage,
+      channelId: URGENT_ALERT_CHANNEL_ID,
+      data: {
+        type: 'ORDER_CANCELLED_WHILE_DELIVERING',
+        orderId,
+        alertMessage,
+        cancelReason: reason,
+        addressText: address,
+      },
+    },
+  };
+}
+
+export function buildOrderUpdatedAlert(
+  orderId: string,
+  order: OrderDocument,
+  changedFields: string[],
+): { alertMessage: string; notification: FcmNotificationContent } {
+  const rawAddress = order.addressText?.trim();
+  const address = rawAddress
+    ? truncateText(rawAddress, MAX_ADDRESS_LENGTH)
+    : 'Chưa có địa chỉ';
+  const summary =
+    changedFields.length > 0 ? changedFields.join(', ') : 'băng chữ/thông tin';
+  const rawBanner = order.bannerText?.trim();
+  const bannerDetail =
+    changedFields.includes('băng chữ') && rawBanner
+      ? ` ("${truncateText(rawBanner, MAX_BANNER_LENGTH)}")`
+      : '';
+
+  const alertMessage = `CHÚ Ý: Đơn ${address} vừa được cập nhật ${summary}${bannerDetail}!`;
+
+  return {
+    alertMessage,
+    notification: {
+      title: 'CHÚ Ý: ĐƠN ĐANG GIAO VỪA CẬP NHẬT',
+      body: alertMessage,
+      channelId: URGENT_ALERT_CHANNEL_ID,
+      data: {
+        type: 'ORDER_UPDATED_WHILE_DELIVERING',
+        orderId,
+        alertMessage,
+        changedFields: changedFields.join(','),
+        addressText: address,
+      },
+    },
+  };
+}
+
 export interface SendTokenResult {
   sent: boolean;
   tokenCleared: boolean;
@@ -223,6 +293,8 @@ export async function sendFcmToMemberToken(
     return { sent: false, tokenCleared: false, errorCode: null };
   }
 
+  const isUrgent = content.channelId === URGENT_ALERT_CHANNEL_ID;
+
   try {
     await messaging.send({
       token,
@@ -235,6 +307,13 @@ export async function sendFcmToMemberToken(
         notification: {
           channelId: content.channelId,
           sound: 'default',
+          ...(isUrgent
+            ? {
+                priority: 'max' as const,
+                color: '#D32F2F',
+                visibility: 'public' as const,
+              }
+            : {}),
         },
       },
       data: content.data,
