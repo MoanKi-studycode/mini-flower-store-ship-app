@@ -14,16 +14,22 @@ void main() {
       expect(kOrderRetentionDays, 15);
     });
 
-    test('computeOrderExpireAt adds exactly 15 days to createdAt', () {
+    test('computeOrderExpireAt adds exactly 15 days in UTC for both UTC and local dates', () {
       final createdAtUtc = DateTime.utc(2026, 5, 10, 9, 30);
       final expireAt = computeOrderExpireAt(createdAtUtc);
 
+      expect(expireAt.isUtc, isTrue);
       expect(expireAt, DateTime.utc(2026, 5, 25, 9, 30));
       expect(expireAt.difference(createdAtUtc).inDays, 15);
       expect(
         computeOrderExpireAtTimestamp(createdAtUtc).toDate().toUtc(),
         DateTime.utc(2026, 5, 25, 9, 30),
       );
+
+      final createdAtLocal = DateTime(2026, 5, 10, 16, 30);
+      final expireAtFromLocal = computeOrderExpireAt(createdAtLocal);
+      expect(expireAtFromLocal.isUtc, isTrue);
+      expect(expireAtFromLocal.difference(createdAtLocal.toUtc()).inDays, 15);
     });
   });
 }

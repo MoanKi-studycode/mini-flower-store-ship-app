@@ -17,9 +17,9 @@ abstract final class FcmConstants {
 /// Number of days before orders and order photos are automatically purged.
 const int kOrderRetentionDays = 15;
 
-/// Computes `expireAt = createdAt + 15 days` for Firestore TTL Policy.
+/// Computes `expireAt = createdAt + 15 days` in UTC for Firestore TTL Policy.
 DateTime computeOrderExpireAt(DateTime createdAt) =>
-    createdAt.add(const Duration(days: kOrderRetentionDays));
+    createdAt.toUtc().add(const Duration(days: kOrderRetentionDays));
 
 /// Computes Firestore [Timestamp] for `expireAt = createdAt + 15 days`.
 Timestamp computeOrderExpireAtTimestamp(DateTime createdAt) =>

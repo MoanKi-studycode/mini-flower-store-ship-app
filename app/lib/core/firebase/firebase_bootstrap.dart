@@ -33,6 +33,18 @@ class FirebaseBootstrapResult {
   bool get isReady => initialized && offlinePersistenceEnabled;
 
   @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FirebaseBootstrapResult &&
+          initialized == other.initialized &&
+          offlinePersistenceEnabled == other.offlinePersistenceEnabled &&
+          error == other.error;
+
+  @override
+  int get hashCode =>
+      Object.hash(initialized, offlinePersistenceEnabled, error);
+
+  @override
   String toString() =>
       'FirebaseBootstrapResult(initialized: $initialized, '
       'offlinePersistenceEnabled: $offlinePersistenceEnabled, '
@@ -45,12 +57,19 @@ typedef GetFirestoreInstanceFn = FirebaseFirestore Function();
 
 /// Safely initializes Firebase once and enables Firestore offline persistence.
 abstract final class FirebaseBootstrap {
+  static bool _isDuplicateAppError(Object error) =>
+      error is FirebaseException && error.code == 'duplicate-app';
+
+  static bool _hasExpectedOfflineSettings(Settings settings) =>
+      settings.persistenceEnabled == true &&
+      settings.cacheSizeBytes == Settings.CACHE_SIZE_UNLIMITED;
+
   /// Initializes Firebase (if not already initialized) and applies
   /// [firestoreOfflineSettings] (`persistenceEnabled: true`,
   /// `cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED`).
   ///
-  /// Never throws on startup so the UI can show a clear recovery message if
-  /// `google-services.json` is missing or Firestore settings are locked.
+  /// Handles `core/duplicate-app` races (e.g. Android native auto-init or
+  /// concurrent FCM background wakeup) and hot-restart idempotency cleanly.
   static Future<FirebaseBootstrapResult> initializeSafely({
     FirebaseOptions? options,
     @visibleForTesting HasFirebaseAppsFn? hasExistingApps,
@@ -68,18 +87,25 @@ abstract final class FirebaseBootstrap {
         await initApp(options);
       }
     } catch (error, stackTrace) {
-      debugPrint('FirebaseBootstrap: Firebase.initializeApp failed: $error');
-      return FirebaseBootstrapResult(
-        initialized: false,
-        offlinePersistenceEnabled: false,
-        error: error,
-        stackTrace: stackTrace,
+      if (!_isDuplicateAppError(error)) {
+        debugPrint('FirebaseBootstrap: Firebase.initializeApp failed: $error');
+        return FirebaseBootstrapResult(
+          initialized: false,
+          offlinePersistenceEnabled: false,
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      debugPrint(
+        'FirebaseBootstrap: Reusing existing native default Firebase app.',
       );
     }
 
     try {
       final firestore = resolveFirestore();
-      firestore.settings = firestoreOfflineSettings;
+      if (!_hasExpectedOfflineSettings(firestore.settings)) {
+        firestore.settings = firestoreOfflineSettings;
+      }
       return const FirebaseBootstrapResult(
         initialized: true,
         offlinePersistenceEnabled: true,
