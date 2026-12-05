@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  FUNCTION_MEMORY,
+  FUNCTION_TIMEOUT_SECONDS,
   FUNCTIONS_REGION,
   MAX_INSTANCES,
+  MIN_INSTANCES,
   ORDERS_COLLECTION,
 } from './constants';
 import type { OrderDocument } from './types';
@@ -71,7 +74,10 @@ describe('index.ts Cloud Functions v2 wiring', () => {
 
     expect(setGlobalOptionsMock).toHaveBeenCalledWith({
       region: FUNCTIONS_REGION,
+      minInstances: MIN_INSTANCES,
       maxInstances: MAX_INSTANCES,
+      memory: FUNCTION_MEMORY,
+      timeoutSeconds: FUNCTION_TIMEOUT_SECONDS,
     });
     expect(initializeAppMock).toHaveBeenCalledTimes(1);
 

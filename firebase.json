@@ -28,6 +28,7 @@
         "tsconfig.test.json",
         "vitest.config.*",
         "test",
+        "test/**",
         "**/*.test.ts",
         "**/*.spec.ts"
       ],
