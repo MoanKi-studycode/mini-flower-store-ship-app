@@ -1,5 +1,8 @@
 export const FUNCTIONS_REGION = 'asia-southeast1';
+export const MIN_INSTANCES = 0;
 export const MAX_INSTANCES = 10;
+export const FUNCTION_MEMORY = '256MiB' as const;
+export const FUNCTION_TIMEOUT_SECONDS = 30;
 export const FAMILY_SHIPPERS_TOPIC = 'family_shippers';
 
 export const NEW_ORDER_CHANNEL_ID = 'new_orders';

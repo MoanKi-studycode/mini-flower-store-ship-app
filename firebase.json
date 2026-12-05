@@ -22,12 +22,20 @@
         "firebase-debug.log",
         "firebase-debug.*.log",
         "*.local",
+        ".eslintcache",
+        "*.tsbuildinfo",
+        "eslint.config.*",
+        "tsconfig.test.json",
         "vitest.config.*",
+        "test",
+        "test/**",
         "**/*.test.ts",
         "**/*.spec.ts"
       ],
       "predeploy": [
         "npm --prefix \"$RESOURCE_DIR\" run lint",
+        "npm --prefix \"$RESOURCE_DIR\" run typecheck",
+        "npm --prefix \"$RESOURCE_DIR\" run test",
         "npm --prefix \"$RESOURCE_DIR\" run build"
       ]
     }
