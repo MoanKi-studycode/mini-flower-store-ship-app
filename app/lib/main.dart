@@ -1,8 +1,18 @@
+import 'package:flower_ship_app/core/firebase/firebase.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-void main() {
-  runApp(const ProviderScope(child: FlowerShipApp()));
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final bootstrapResult = await FirebaseBootstrap.initializeSafely();
+  runApp(
+    ProviderScope(
+      overrides: [
+        firebaseBootstrapResultProvider.overrideWithValue(bootstrapResult),
+      ],
+      child: const FlowerShipApp(),
+    ),
+  );
 }
 
 class FlowerShipApp extends StatelessWidget {

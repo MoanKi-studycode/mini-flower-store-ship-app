@@ -24,7 +24,9 @@ void main() {
       final mockFirestore = _MockFirebaseFirestore();
       Settings? appliedSettings;
       when(() => mockFirestore.settings = any()).thenAnswer((invocation) {
-        appliedSettings = invocation.positionalArguments.first as Settings;
+        final settings = invocation.positionalArguments.first as Settings;
+        appliedSettings = settings;
+        return settings;
       });
 
       final result = await FirebaseBootstrap.initializeSafely(
@@ -47,7 +49,9 @@ void main() {
     test('skips duplicate Firebase.initializeApp when an app already exists', () async {
       var initCallCount = 0;
       final mockFirestore = _MockFirebaseFirestore();
-      when(() => mockFirestore.settings = any()).thenAnswer((_) {});
+      when(() => mockFirestore.settings = any()).thenAnswer(
+        (invocation) => invocation.positionalArguments.first as Settings,
+      );
 
       final result = await FirebaseBootstrap.initializeSafely(
         hasExistingApps: () => true,
