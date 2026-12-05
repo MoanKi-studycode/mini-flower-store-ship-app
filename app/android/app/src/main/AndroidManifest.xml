@@ -3,10 +3,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Foreground location ONLY for Nearest Neighbor (Near -> Far).
-         NEVER declare ACCESS_BACKGROUND_LOCATION. -->
+    <!-- Foreground location ONLY for Nearest Neighbor (Near -> Far). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-feature
+        android:name="android.hardware.location.gps"
+        android:required="false" />
 
     <!-- Android 13+ runtime permission for FCM order & red alert notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -20,7 +22,9 @@
     <application
         android:label="Giao Hoa"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

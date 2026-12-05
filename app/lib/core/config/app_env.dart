@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// Thrown when a required compile-time `--dart-define` environment variable
 /// was not provided during `flutter run` or `flutter build`.
@@ -17,6 +18,7 @@ class MissingEnvVarException implements Exception {
 /// Secrets such as `GOONG_API_KEY` must never be hardcoded or committed to Git.
 /// Build the Android APK with:
 /// `flutter build apk --release --dart-define=GOONG_API_KEY=<key>`
+@immutable
 class AppEnv {
   const AppEnv._({required String goongApiKey}) : _rawGoongApiKey = goongApiKey;
 
@@ -51,4 +53,19 @@ class AppEnv {
     }
     return key;
   }
+
+  /// Never expose raw secrets in logs or diagnostics.
+  @override
+  String toString() => 'AppEnv(hasGoongApiKey: $hasGoongApiKey)';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppEnv && goongApiKey == other.goongApiKey;
+
+  @override
+  int get hashCode => goongApiKey.hashCode;
 }
+
+/// Riverpod provider exposing [AppEnv] so services and tests can override it.
+final appEnvProvider = Provider<AppEnv>((ref) => AppEnv.current);
