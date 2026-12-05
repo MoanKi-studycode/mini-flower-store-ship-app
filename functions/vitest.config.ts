@@ -7,6 +7,6 @@ export default defineConfig({
     globals: false,
     clearMocks: true,
     restoreMocks: true,
-    passWithNoTests: true,
+    passWithNoTests: false,
   },
 });

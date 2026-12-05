@@ -1,5 +1,4 @@
-import * as logger from 'firebase-functions/logger';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   NEW_ORDER_CHANNEL_ID,
   URGENT_ALERT_CHANNEL_ID,
@@ -26,13 +25,12 @@ import {
   makeMember,
   makeOrder,
   makeTimestamp,
+  silenceLogger,
 } from '../test/firebase_mocks';
 
 describe('fcm utilities', () => {
   beforeEach(() => {
-    vi.spyOn(logger, 'info').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    silenceLogger();
   });
 
   describe('truncateText', () => {
@@ -286,7 +284,7 @@ describe('fcm utilities', () => {
     });
 
     it('clears stale fcmToken in Firestore when FCM reports token unregistered/expired', async () => {
-      const { db, memberUpdates } = createMockFirestore({
+      const { db, memberUpdates, getStoredMember } = createMockFirestore({
         members: { 'uid-bo': makeMember({ fcmToken: 'expired-token' }) },
       });
       const { messaging, sendSpy } = createMockMessaging();
@@ -311,6 +309,7 @@ describe('fcm utilities', () => {
       expect(memberUpdates).toEqual([
         { uid: 'uid-bo', payload: { fcmToken: null } },
       ]);
+      expect(getStoredMember('uid-bo')?.fcmToken).toBeNull();
     });
 
     it('still resolves gracefully if clearing stale token fails in Firestore', async () => {

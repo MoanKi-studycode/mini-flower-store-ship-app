@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Messaging } from 'firebase-admin/messaging';
+import * as logger from 'firebase-functions/logger';
 import { vi } from 'vitest';
 import {
   FAMILY_MEMBERS_COLLECTION,
@@ -21,6 +22,7 @@ export interface MockFirestoreHandle {
   db: Firestore;
   memberUpdates: Array<{ uid: string; payload: Record<string, unknown> }>;
   orderUpdates: Array<{ orderId: string; payload: Record<string, unknown> }>;
+  getStoredMember: (uid: string) => FamilyMemberDocument | undefined;
   updateMemberSpy: ReturnType<typeof vi.fn>;
   updateOrderSpy: ReturnType<typeof vi.fn>;
   getMemberSpy: ReturnType<typeof vi.fn>;
@@ -31,7 +33,10 @@ export function createMockFirestore(
   options: MockFirestoreOptions = {},
 ): MockFirestoreHandle {
   const membersStore = new Map<string, FamilyMemberDocument>(
-    Object.entries(options.members ?? {}),
+    Object.entries(options.members ?? {}).map(([uid, member]) => [
+      uid,
+      { ...member },
+    ]),
   );
   const failMemberUpdateUids = new Set(options.failMemberUpdateUids ?? []);
   const failOrderUpdateIds = new Set(options.failOrderUpdateIds ?? []);
@@ -122,11 +127,21 @@ export function createMockFirestore(
     db,
     memberUpdates,
     orderUpdates,
+    getStoredMember: (uid: string) => {
+      const member = membersStore.get(uid);
+      return member ? { ...member } : undefined;
+    },
     updateMemberSpy,
     updateOrderSpy,
     getMemberSpy,
     queryActiveMembersSpy,
   };
+}
+
+export function silenceLogger(): void {
+  vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+  vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  vi.spyOn(logger, 'error').mockImplementation(() => undefined);
 }
 
 export interface MockMessagingHandle {

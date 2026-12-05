@@ -1,5 +1,4 @@
-import * as logger from 'firebase-functions/logger';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
   FAMILY_SHIPPERS_TOPIC,
   NEW_ORDER_CHANNEL_ID,
@@ -11,15 +10,14 @@ import {
   createMockMessaging,
   makeMember,
   makeOrder,
+  silenceLogger,
 } from '../test/firebase_mocks';
 
 describe('handleNewOrder (notifyNewOrder)', () => {
   const fixedNow = new Date('2026-05-10T01:00:00.000Z'); // 08:00 Asia/Ho_Chi_Minh
 
   beforeEach(() => {
-    vi.spyOn(logger, 'info').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    silenceLogger();
   });
 
   describe('skip guards', () => {
@@ -63,6 +61,38 @@ describe('handleNewOrder (notifyNewOrder)', () => {
         expect(sendSpy).not.toHaveBeenCalled();
       },
     );
+    it('proceeds when order status is omitted (undefined) and trims padded assignedTo/createdBy', async () => {
+      const { db } = createMockFirestore({
+        members: {
+          'uid-bo': makeMember({
+            uid: 'uid-bo',
+            fcmToken: 'token-bo',
+            isActive: true,
+          }),
+        },
+      });
+      const { messaging, sendSpy } = createMockMessaging();
+
+      const res = await handleNewOrder(
+        'order-no-status',
+        makeOrder({
+          status: undefined,
+          createdBy: '  uid-tin  ',
+          assignedTo: '  uid-bo  ',
+        }),
+        { db, messaging, now: fixedNow },
+      );
+
+      expect(res).toEqual({
+        mode: 'ASSIGNED_MEMBER',
+        sentCount: 1,
+        clearedTokenUids: [],
+        reason: undefined,
+      });
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ token: 'token-bo' }),
+      );
+    });
   });
 
   describe('assigned orders (assignedTo is set)', () => {
@@ -216,7 +246,7 @@ describe('handleNewOrder (notifyNewOrder)', () => {
     });
 
     it('clears expired fcmToken on assigned member when FCM returns registration-token-not-registered', async () => {
-      const { db, memberUpdates } = createMockFirestore({
+      const { db, memberUpdates, getStoredMember } = createMockFirestore({
         members: {
           'uid-bo': makeMember({
             uid: 'uid-bo',
@@ -245,6 +275,7 @@ describe('handleNewOrder (notifyNewOrder)', () => {
       expect(memberUpdates).toEqual([
         { uid: 'uid-bo', payload: { fcmToken: null } },
       ]);
+      expect(getStoredMember('uid-bo')?.fcmToken).toBeNull();
     });
   });
 
@@ -474,6 +505,30 @@ describe('handleNewOrder (notifyNewOrder)', () => {
       expect(memberUpdates).toEqual([
         { uid: 'uid-anh', payload: { fcmToken: null } },
       ]);
+    });
+
+    it('treats whitespace-only assignedTo as unassigned and returns sentCount 0 if topic fallback fails', async () => {
+      const { db, getMemberSpy } = createMockFirestore({
+        members: {
+          'uid-bo': makeMember({ uid: 'uid-bo', fcmToken: null, isActive: true }),
+        },
+      });
+      const { messaging, sendSpy } = createMockMessaging();
+      sendSpy.mockRejectedValueOnce(createFcmError('messaging/internal-error'));
+
+      const res = await handleNewOrder(
+        'order-whitespace-assignee-topic-fail',
+        makeOrder({ createdBy: 'uid-tin', assignedTo: '   ' }),
+        { db, messaging, now: fixedNow },
+      );
+
+      expect(getMemberSpy).not.toHaveBeenCalled();
+      expect(res).toEqual({
+        mode: 'TOPIC_FALLBACK',
+        sentCount: 0,
+        clearedTokenUids: [],
+        reason: 'NO_VALID_MEMBER_TOKENS',
+      });
     });
   });
 });

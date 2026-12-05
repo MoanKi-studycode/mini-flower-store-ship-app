@@ -1,5 +1,4 @@
-import * as logger from 'firebase-functions/logger';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { URGENT_ALERT_CHANNEL_ID } from './constants';
 import {
   detectDeliveringOrderChanges,
@@ -13,13 +12,12 @@ import {
   makeMember,
   makeOrder,
   makeTimestamp,
+  silenceLogger,
 } from '../test/firebase_mocks';
 
 describe('handleOrderChangedWhileDelivering (notifyOrderChangedWhileDelivering)', () => {
   beforeEach(() => {
-    vi.spyOn(logger, 'info').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    silenceLogger();
   });
 
   describe('pure change detection helpers', () => {
@@ -440,6 +438,51 @@ describe('handleOrderChangedWhileDelivering (notifyOrderChangedWhileDelivering)'
       expect(res.alertMessageUpdated).toBe(false);
       expect(orderUpdates).toHaveLength(0);
     });
+
+    it('omits empty banner detail when bannerText is cleared and targets after.assignedTo if reassigned', async () => {
+      const { db, orderUpdates } = createMockFirestore({
+        members: {
+          'uid-bo': makeMember({ uid: 'uid-bo', fcmToken: 'token-bo' }),
+          'uid-anh': makeMember({ uid: 'uid-anh', fcmToken: 'token-anh' }),
+        },
+      });
+      const { messaging, sendSpy } = createMockMessaging();
+
+      const res = await handleOrderChangedWhileDelivering(
+        'order-clear-banner-reassigned',
+        makeOrder({
+          status: 'DELIVERING',
+          assignedTo: 'uid-bo',
+          bannerText: 'Băng chữ cũ',
+        }),
+        makeOrder({
+          status: 'DELIVERING',
+          assignedTo: 'uid-anh',
+          bannerText: '   ',
+        }),
+        { db, messaging },
+      );
+
+      const expectedAlert =
+        'CHÚ Ý: Đơn 23 Trần Phú, Nha Trang vừa được cập nhật băng chữ!';
+
+      expect(res).toEqual({
+        action: 'UPDATED_ALERT',
+        sent: true,
+        alertMessageUpdated: true,
+        tokenCleared: false,
+        reason: undefined,
+      });
+      expect(orderUpdates[0]?.payload).toEqual({
+        lastAlertMessage: expectedAlert,
+      });
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'token-anh',
+          notification: expect.objectContaining({ body: expectedAlert }),
+        }),
+      );
+    });
   });
 
   describe('cancelled while DELIVERING', () => {
@@ -639,15 +682,16 @@ describe('handleOrderChangedWhileDelivering (notifyOrderChangedWhileDelivering)'
     });
 
     it('clears expired fcmToken on assigned shipper while still updating lastAlertMessage', async () => {
-      const { db, orderUpdates, memberUpdates } = createMockFirestore({
-        members: {
-          'uid-bo': makeMember({
-            uid: 'uid-bo',
-            fcmToken: 'expired-shipper-token',
-            isActive: true,
-          }),
-        },
-      });
+      const { db, orderUpdates, memberUpdates, getStoredMember } =
+        createMockFirestore({
+          members: {
+            'uid-bo': makeMember({
+              uid: 'uid-bo',
+              fcmToken: 'expired-shipper-token',
+              isActive: true,
+            }),
+          },
+        });
       const { messaging, sendSpy } = createMockMessaging();
       sendSpy.mockRejectedValueOnce(
         createFcmError('messaging/registration-token-not-registered'),
@@ -671,6 +715,46 @@ describe('handleOrderChangedWhileDelivering (notifyOrderChangedWhileDelivering)'
       expect(memberUpdates).toEqual([
         { uid: 'uid-bo', payload: { fcmToken: null } },
       ]);
+      expect(getStoredMember('uid-bo')?.fcmToken).toBeNull();
+    });
+
+    it('preserves fcmToken on transient FCM error and falls back to after.assignedTo on cancel when before.assignedTo is null', async () => {
+      const { db, orderUpdates, memberUpdates, getStoredMember } =
+        createMockFirestore({
+          members: {
+            'uid-anh': makeMember({
+              uid: 'uid-anh',
+              fcmToken: 'healthy-anh-token',
+              isActive: true,
+            }),
+          },
+        });
+      const { messaging, sendSpy } = createMockMessaging();
+      sendSpy.mockRejectedValueOnce(
+        createFcmError('messaging/server-unavailable'),
+      );
+
+      const res = await handleOrderChangedWhileDelivering(
+        'order-transient-fcm-error',
+        makeOrder({ status: 'DELIVERING', assignedTo: null }),
+        makeOrder({
+          status: 'CANCELLED',
+          assignedTo: 'uid-anh',
+          cancelReason: 'Hủy đơn',
+        }),
+        { db, messaging },
+      );
+
+      expect(res).toEqual({
+        action: 'CANCELLED_ALERT',
+        sent: false,
+        alertMessageUpdated: true,
+        tokenCleared: false,
+        reason: 'messaging/server-unavailable',
+      });
+      expect(orderUpdates).toHaveLength(1);
+      expect(memberUpdates).toHaveLength(0);
+      expect(getStoredMember('uid-anh')?.fcmToken).toBe('healthy-anh-token');
     });
   });
 });
