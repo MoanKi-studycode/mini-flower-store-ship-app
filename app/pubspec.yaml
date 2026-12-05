@@ -1,0 +1,49 @@
+name: flower_ship_app
+description: "Family flower shop order and delivery Android app"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.12.0
+
+  # State management & routing
+  flutter_riverpod: ^3.5.0
+  go_router: ^18.1.5
+
+  # Networking, connectivity & local storage
+  dio: ^5.11.1
+  connectivity_plus: ^7.3.2
+  shared_preferences: ^2.5.6
+
+  # Location, Goong Map tiles & navigation
+  geolocator: ^14.0.1
+  url_launcher: ^6.3.3
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
+
+  # Zalo sharing & media (<= 250KB compression)
+  receive_sharing_intent: ^1.9.0
+  flutter_image_compress: ^2.5.1
+  image_picker: ^1.2.4
+  cached_network_image: ^4.1.1
+
+  # Firebase Serverless (Blaze Free Tier)
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  firebase_storage: ^14.1.0
+  firebase_messaging: ^17.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  mocktail: ^1.0.5
+
+flutter:
+  uses-material-design: true
