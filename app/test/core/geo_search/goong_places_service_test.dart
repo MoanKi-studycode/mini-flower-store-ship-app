@@ -249,6 +249,85 @@ void main() {
       expect(zeroResult.status, GeoSearchStatus.ok);
       expect(zeroResult.suggestions, isEmpty);
     });
+
+    test('skips Goong API for pure phone-number queries to preserve daily quota', () async {
+      final mockSaved = _MockSavedPlacesDataSource();
+      when(() => mockSaved.search('0905.123.456', limit: 5))
+          .thenAnswer((_) async => <SavedPlace>[_sampleSavedPlace()]);
+
+      final adapter = _StubHttpClientAdapter(
+        (_, __, ___) async => _jsonResponse(<String, Object?>{}),
+      );
+      final service = GoongPlacesService(
+        appEnv: const AppEnv.forTesting(goongApiKey: 'goong-test-key'),
+        savedPlacesDataSource: mockSaved,
+        dio: _buildStubDio(adapter),
+      );
+
+      final result = await service.searchPlaces('0905.123.456');
+      expect(result.status, GeoSearchStatus.ok);
+      expect(result.suggestions, hasLength(1));
+      expect(result.suggestions.first.isSavedPlace, isTrue);
+      expect(adapter.requests, isEmpty);
+    });
+
+    test('deduplicates Goong predictions matching saved_places and maps CancelToken cleanly', () async {
+      final mockSaved = _MockSavedPlacesDataSource();
+      when(() => mockSaved.search('Trần Phú', limit: 5))
+          .thenAnswer((_) async => <SavedPlace>[_sampleSavedPlace()]);
+
+      final dedupAdapter = _StubHttpClientAdapter(
+        (_, __, ___) async => _jsonResponse(<String, Object?>{
+          'status': 'OK',
+          'predictions': <Map<String, Object?>>[
+            <String, Object?>{
+              'place_id': 'dup-id',
+              'description': '23 Trần Phú, Nha Trang',
+              'structured_formatting': <String, Object?>{
+                'main_text': '23 Trần Phú',
+                'secondary_text': 'Nha Trang',
+              },
+            },
+            <String, Object?>{
+              'place_id': 'unique-id',
+              'description': '99 Trần Phú, Nha Trang',
+              'structured_formatting': <String, Object?>{
+                'main_text': '99 Trần Phú',
+                'secondary_text': 'Nha Trang',
+              },
+            },
+          ],
+        }),
+      );
+
+      final service = GoongPlacesService(
+        appEnv: const AppEnv.forTesting(goongApiKey: 'goong-test-key'),
+        savedPlacesDataSource: mockSaved,
+        dio: _buildStubDio(dedupAdapter),
+      );
+
+      final deduped = await service.searchPlaces('Trần Phú');
+      expect(deduped.suggestions.map((PlaceSuggestion s) => s.id), <String>[
+        'place-1',
+        'unique-id',
+      ]);
+
+      final cancelAdapter = _StubHttpClientAdapter((RequestOptions options, _, __) async {
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.cancel,
+        );
+      });
+      final cancelService = GoongPlacesService(
+        appEnv: const AppEnv.forTesting(goongApiKey: 'goong-test-key'),
+        savedPlacesDataSource: mockSaved,
+        dio: _buildStubDio(cancelAdapter),
+      );
+      final cancelled = await cancelService.searchPlaces('Trần Phú');
+      expect(cancelled.status, GeoSearchStatus.cancelled);
+      expect(cancelled.isDegraded, isFalse);
+      expect(cancelled.warningMessage, isNull);
+    });
   });
 
   group('GoongPlacesService.resolveSuggestion & getPlaceDetail', () {

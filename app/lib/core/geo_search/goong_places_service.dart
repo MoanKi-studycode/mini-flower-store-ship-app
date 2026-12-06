@@ -13,6 +13,7 @@ enum PlaceSuggestionSource { savedPlace, goongAutocomplete }
 /// Status of a combined address search or place detail lookup.
 enum GeoSearchStatus {
   ok,
+  cancelled,
   offlineFallback,
   quotaExceeded,
   apiKeyMissing,
@@ -145,7 +146,8 @@ class PlaceSearchResult {
   final GeoSearchStatus status;
   final String? warningMessage;
 
-  bool get isDegraded => status != GeoSearchStatus.ok;
+  bool get isDegraded =>
+      status != GeoSearchStatus.ok && status != GeoSearchStatus.cancelled;
   bool get hasSuggestions => suggestions.isNotEmpty;
 
   @override
@@ -376,6 +378,16 @@ class GoongPlacesService {
 
     final savedFuture = _searchSavedPlacesSafe(trimmed, limit: savedLimit);
 
+    // Avoid burning Goong quota when searching solely by phone number or 1 char.
+    if (_isPhoneOnlyQuery(trimmed) || trimmed.length < 2) {
+      final savedSuggestions = await savedFuture;
+      return PlaceSearchResult(
+        query: trimmed,
+        suggestions: savedSuggestions,
+        status: GeoSearchStatus.ok,
+      );
+    }
+
     if (!_appEnv.hasGoongApiKey) {
       final savedSuggestions = await savedFuture;
       return PlaceSearchResult(
@@ -398,12 +410,16 @@ class GoongPlacesService {
 
     final savedSuggestions = await savedFuture;
     final goongOutcome = await goongFuture;
+    final filteredGoong = _deduplicateGoongSuggestions(
+      savedSuggestions,
+      goongOutcome.suggestions,
+    );
 
     return PlaceSearchResult(
       query: trimmed,
       suggestions: <PlaceSuggestion>[
         ...savedSuggestions,
-        ...goongOutcome.suggestions,
+        ...filteredGoong,
       ],
       status: goongOutcome.status,
       warningMessage: goongOutcome.warningMessage,
@@ -686,9 +702,13 @@ class GoongPlacesService {
     );
   }
 
-  static ({GeoSearchStatus status, String warningMessage}) _mapDioError(
+  static ({GeoSearchStatus status, String? warningMessage}) _mapDioError(
     DioException error,
   ) {
+    if (error.type == DioExceptionType.cancel || CancelToken.isCancel(error)) {
+      return (status: GeoSearchStatus.cancelled, warningMessage: null);
+    }
+
     final httpCode = error.response?.statusCode;
     if (httpCode == 429 || httpCode == 403) {
       return (
@@ -715,6 +735,36 @@ class GoongPlacesService {
           'Lỗi kết nối Goong Map, vui lòng dùng Kho địa điểm quen hoặc chấm ghim tay.',
     );
   }
+
+  static bool _isPhoneOnlyQuery(String query) {
+    if (!RegExp(r'^[\d\s.+\-()]+$').hasMatch(query)) {
+      return false;
+    }
+    return query.replaceAll(RegExp(r'\D'), '').length >= 4;
+  }
+
+  static List<PlaceSuggestion> _deduplicateGoongSuggestions(
+    List<PlaceSuggestion> saved,
+    List<PlaceSuggestion> goong,
+  ) {
+    if (saved.isEmpty || goong.isEmpty) {
+      return goong;
+    }
+    final savedSignatures = saved
+        .map((PlaceSuggestion s) => _normalizeKey(s.subtitle))
+        .where((String key) => key.isNotEmpty)
+        .toSet();
+
+    return goong.where((PlaceSuggestion candidate) {
+      final combined = _normalizeKey('${candidate.title} ${candidate.subtitle}');
+      final titleOnly = _normalizeKey(candidate.title);
+      return !savedSignatures.contains(combined) &&
+          !savedSignatures.contains(titleOnly);
+    }).toList(growable: false);
+  }
+
+  static String _normalizeKey(String text) =>
+      buildSearchKeywords(placeName: text).join(' ');
 
   static Map<String, Object?>? _asStringKeyedMap(Object? raw) {
     if (raw is! Map<Object?, Object?>) {
