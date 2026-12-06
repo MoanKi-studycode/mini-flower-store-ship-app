@@ -157,6 +157,22 @@ void main() {
       final manyWords = List<String>.generate(80, (i) => 'word$i').join(' ');
       final capped = buildSearchKeywords(placeName: manyWords);
       expect(capped.length, kMaxSearchKeywords);
+
+      // Handles decomposed Unicode (NFD combining marks) pasted from Zalo/iOS.
+      const nfdInput = 'Nha\u0300 ha\u0300ng Đưo\u031b\u0300ng Tra\u0302\u0300n';
+      expect(buildSearchKeywords(placeName: nfdInput), [
+        'nha',
+        'hang',
+        'duong',
+        'tran',
+      ]);
+    });
+
+    test('formatVndAmount formats integer VND amounts with dot separators', () {
+      expect(formatVndAmount(0), '0đ');
+      expect(formatVndAmount(500), '500đ');
+      expect(formatVndAmount(800000), '800.000đ');
+      expect(formatVndAmount(1250000), '1.250.000đ');
     });
   });
 }

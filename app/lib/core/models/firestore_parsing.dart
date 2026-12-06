@@ -193,7 +193,8 @@ String _stripVietnameseDiacritics(String input) {
       'yyyyy'
       'd';
 
-  final lower = input.toLowerCase();
+  // Remove NFD combining marks (e.g. pasted from Zalo/iOS) before folding NFC chars.
+  final lower = input.toLowerCase().replaceAll(RegExp(r'[\u0300-\u036f]'), '');
   final buffer = StringBuffer();
   for (var i = 0; i < lower.length; i++) {
     final char = lower[i];
@@ -201,6 +202,21 @@ String _stripVietnameseDiacritics(String input) {
     buffer.write(idx >= 0 ? unaccented[idx] : char);
   }
   return buffer.toString();
+}
+
+/// Formats an integer VND amount with dot thousands separators (e.g. `800.000đ`).
+String formatVndAmount(int amount) {
+  final isNegative = amount < 0;
+  final digits = amount.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    final remaining = digits.length - i;
+    if (i > 0 && remaining % 3 == 0) {
+      buffer.write('.');
+    }
+    buffer.write(digits[i]);
+  }
+  return '${isNegative ? '-' : ''}${buffer.toString()}đ';
 }
 
 /// Builds deduplicated, ASCII-folded search tokens (max 50) for `saved_places`.

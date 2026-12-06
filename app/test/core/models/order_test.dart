@@ -226,5 +226,34 @@ void main() {
       expect(order.isExpiredAt(DateTime.utc(2026, 5, 25, 2, 30, 0)), isTrue);
       expect(order.isExpiredAt(DateTime.utc(2026, 5, 26, 0, 0, 0)), isTrue);
     });
+
+    test('copyWith auto-zeros codAmount when switching to PAID_TRANSFER and validates expireAt window in toFirestore', () {
+      final unpaidOrder = Order.createNew(
+        id: 'order-switch-payment',
+        createdBy: 'uid-tin',
+        createdByName: 'Tín',
+        flowerType: FlowerType.basket,
+        addressText: '23 Trần Phú',
+        deliveryTimeMode: DeliveryTimeMode.in15m,
+        scheduledAt: scheduledAtUtc,
+        paymentStatus: PaymentStatus.unpaid,
+        codAmount: 800000,
+        createdAt: createdAtUtc,
+      );
+      expect(unpaidOrder.formattedCodAmount, '800.000đ');
+
+      final switchedToPaid = unpaidOrder.copyWith(
+        paymentStatus: PaymentStatus.paidTransfer,
+      );
+      expect(switchedToPaid.codAmount, 0);
+      expect(switchedToPaid.formattedCodAmount, '0đ');
+      expect(switchedToPaid.toFirestore()['codAmount'], 0);
+
+      final invalidExpireOrder = unpaidOrder.copyWith(
+        expireAt: createdAtUtc.add(const Duration(days: 5)),
+      );
+      expect(invalidExpireOrder.hasValidExpireAtWindow, isFalse);
+      expect(invalidExpireOrder.toFirestore, throwsArgumentError);
+    });
   });
 }

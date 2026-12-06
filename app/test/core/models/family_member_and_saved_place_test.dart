@@ -170,5 +170,21 @@ void main() {
       expect(cleared.coordSource, isNull);
       expect(cleared.note, isNull);
     });
+
+    test('SavedPlace.create auto-builds searchKeywords and normalizes updatedAt to UTC', () {
+      final place = SavedPlace.create(
+        id: 'place-auto',
+        phone: '0905123456',
+        placeName: 'Nhà hàng Biển Đông',
+        addressText: '23 Trần Phú',
+        lat: 12.2388,
+        lng: 109.1967,
+        coordSource: CoordSource.shipperVerified,
+        updatedAt: DateTime(2026, 5, 10, 16, 0),
+      );
+
+      expect(place.updatedAt.isUtc, isTrue);
+      expect(place.searchKeywords, containsAll(<String>['nha', 'hang', 'bien', 'dong', '0905123456', 'tran', 'phu']));
+    });
   });
 }

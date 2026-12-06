@@ -197,6 +197,9 @@ class Order {
   /// Cash-on-delivery amount in VND (strictly `int`, never `double`).
   final int codAmount;
 
+  /// Formatted COD string for display (e.g. `800.000đ`).
+  String get formattedCodAmount => formatVndAmount(codAmount);
+
   final String? note;
   final String? cancelReason;
   final String? lastAlertMessage;
@@ -225,6 +228,13 @@ class Order {
     }
     validateOptionalLatLngPair(lat, lng);
     validateCodAmount(codAmount, paymentStatus);
+    if (!hasValidExpireAtWindow) {
+      throw ArgumentError.value(
+        expireAt,
+        'expireAt',
+        'expireAt must be within 14 to 16 days after createdAt.',
+      );
+    }
 
     return <String, dynamic>{
       'id': id,
@@ -289,6 +299,10 @@ class Order {
     DateTime? updatedAt,
     DateTime? expireAt,
   }) {
+    final nextPaymentStatus = paymentStatus ?? this.paymentStatus;
+    final nextCodAmount = codAmount ??
+        (nextPaymentStatus == PaymentStatus.paidTransfer ? 0 : this.codAmount);
+
     return Order(
       id: id ?? this.id,
       createdBy: createdBy ?? this.createdBy,
@@ -327,8 +341,8 @@ class Order {
           : coordSource as CoordSource?,
       deliveryTimeMode: deliveryTimeMode ?? this.deliveryTimeMode,
       scheduledAt: scheduledAt ?? this.scheduledAt,
-      paymentStatus: paymentStatus ?? this.paymentStatus,
-      codAmount: codAmount ?? this.codAmount,
+      paymentStatus: nextPaymentStatus,
+      codAmount: nextCodAmount,
       note: identical(note, _unset) ? this.note : note as String?,
       cancelReason: identical(cancelReason, _unset)
           ? this.cancelReason

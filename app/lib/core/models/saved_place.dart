@@ -21,6 +21,37 @@ class SavedPlace {
     required this.updatedAt,
   }) : searchKeywords = List<String>.unmodifiable(searchKeywords);
 
+  /// Creates a [SavedPlace] with auto-generated `searchKeywords` and UTC `updatedAt`.
+  factory SavedPlace.create({
+    required String id,
+    String? phone,
+    required String placeName,
+    required String addressText,
+    required double lat,
+    required double lng,
+    CoordSource? coordSource,
+    String? note,
+    DateTime? updatedAt,
+  }) {
+    validateLatLng(lat, lng);
+    return SavedPlace(
+      id: id,
+      phone: phone,
+      placeName: placeName,
+      addressText: addressText,
+      lat: lat,
+      lng: lng,
+      coordSource: coordSource,
+      note: note,
+      searchKeywords: buildSearchKeywords(
+        placeName: placeName,
+        phone: phone,
+        addressText: addressText,
+      ),
+      updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
+    );
+  }
+
   factory SavedPlace.fromFirestore(
     DocumentSnapshot<Map<String, dynamic>> doc,
   ) {
