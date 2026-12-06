@@ -240,9 +240,7 @@ class FirestoreSavedPlacesDataSource implements SavedPlacesSearchDataSource {
       } on FormatException {
         // Ignore malformed legacy documents without breaking search.
       } on ArgumentError {
-        // Ignore invalid coordinates in legacy documents.
-      } on RangeError {
-        // Ignore out-of-range coordinates in legacy documents.
+        // Ignore invalid or out-of-range fields in legacy documents.
       }
     }
 
