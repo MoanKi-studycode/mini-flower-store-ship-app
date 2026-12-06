@@ -10,6 +10,11 @@ const double kMinTouchTargetSize = 48;
 /// Comfortable primary action button height in dp for motorbike/outdoor use.
 const double kPrimaryButtonHeight = 52;
 
+/// Clamped text-scale bounds ensuring text never shrinks below `16sp` and never
+/// triggers `RenderFlex` overflows under extreme Android accessibility scales.
+const double kMinAppTextScale = 1.0;
+const double kMaxAppTextScale = 1.35;
+
 /// Elder-friendly Material 3 theme designed for quick outdoor readability.
 ///
 /// Enforces:

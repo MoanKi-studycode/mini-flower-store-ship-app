@@ -28,6 +28,13 @@ class FlowerShipApp extends ConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(),
       routerConfig: router,
+      builder: (context, child) {
+        return MediaQuery.withClampedTextScaling(
+          minScaleFactor: kMinAppTextScale,
+          maxScaleFactor: kMaxAppTextScale,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
     );
   }
 }

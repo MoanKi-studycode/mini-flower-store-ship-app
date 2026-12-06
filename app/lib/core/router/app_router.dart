@@ -77,7 +77,40 @@ final authStatusProvider = Provider<AuthStatus>((ref) {
   );
 });
 
+/// Validates and sanitizes an optional post-login `from` redirect target.
+///
+/// Only allows internal single-slash app paths (rejects external URLs,
+/// protocol-relative `//...`, `/login`, or bare `/`) to prevent open redirects
+/// and redirect loops.
+String? sanitizePostLoginRedirect(String? rawTarget) {
+  if (rawTarget == null) {
+    return null;
+  }
+  final trimmed = rawTarget.trim();
+  if (trimmed.isEmpty ||
+      !trimmed.startsWith('/') ||
+      trimmed.startsWith('//') ||
+      trimmed.contains('://')) {
+    return null;
+  }
+
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed == null || parsed.hasScheme || parsed.hasAuthority) {
+    return null;
+  }
+  if (parsed.path == AppRoutes.login ||
+      parsed.path == AppRoutes.root ||
+      parsed.path.isEmpty) {
+    return null;
+  }
+
+  return trimmed;
+}
+
 /// Pure redirect resolver separating Auth (`/login`) and Main branches.
+///
+/// Preserves deep-linked or Zalo-shared destinations across the `/login` wall
+/// via a sanitized `from` query parameter.
 String? resolveAppRedirect({
   required AuthStatus authStatus,
   required Uri uri,
@@ -89,11 +122,23 @@ String? resolveAppRedirect({
     if (isOnLogin) {
       return null;
     }
-    return AppRoutes.login;
+    final intended = sanitizePostLoginRedirect(uri.toString());
+    if (intended == null || intended == AppRoutes.orderList) {
+      return AppRoutes.login;
+    }
+    return Uri(
+      path: AppRoutes.login,
+      queryParameters: <String, String>{'from': intended},
+    ).toString();
   }
 
-  // Authenticated user: redirect out of Auth branch or bare root into OrderList.
-  if (isOnLogin || path == AppRoutes.root || path.isEmpty) {
+  // Authenticated user: redirect out of Auth branch or bare root into intended
+  // target (if valid) or OrderList by default.
+  if (isOnLogin) {
+    return sanitizePostLoginRedirect(uri.queryParameters['from']) ??
+        AppRoutes.orderList;
+  }
+  if (path == AppRoutes.root || path.isEmpty) {
     return AppRoutes.orderList;
   }
 
@@ -132,8 +177,15 @@ GoRouter createAppRouter({
         path: AppRoutes.editOrder,
         name: AppRoutes.editOrderName,
         parentNavigatorKey: effectiveRootKey,
+        redirect: (context, state) {
+          final orderId = (state.pathParameters['orderId'] ?? '').trim();
+          if (orderId.isEmpty) {
+            return AppRoutes.orderList;
+          }
+          return null;
+        },
         builder: (context, state) {
-          final orderId = state.pathParameters['orderId'];
+          final orderId = state.pathParameters['orderId']!.trim();
           return CreateOrderScreen(orderId: orderId);
         },
       ),
