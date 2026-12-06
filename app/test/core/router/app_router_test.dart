@@ -173,9 +173,11 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp.router(
-            theme: AppTheme.light(),
-            routerConfig: router,
+          ProviderScope(
+            child: MaterialApp.router(
+              theme: AppTheme.light(),
+              routerConfig: router,
+            ),
           ),
         );
         await tester.pumpAndSettle();
@@ -231,9 +233,11 @@ void main() {
         });
 
         await tester.pumpWidget(
-          MaterialApp.router(
-            theme: AppTheme.light(),
-            routerConfig: router,
+          ProviderScope(
+            child: MaterialApp.router(
+              theme: AppTheme.light(),
+              routerConfig: router,
+            ),
           ),
         );
         await tester.pumpAndSettle();
