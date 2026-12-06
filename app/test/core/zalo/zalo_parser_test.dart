@@ -32,6 +32,11 @@ void main() {
         ),
         isNull,
       );
+      // Zero-width space & NBSP pasted from Zalo/iOS contacts.
+      expect(
+        ZaloParser.extractVietnamPhone('Chị Hoa 0905\u200B123\u00A0456'),
+        '0905123456',
+      );
     });
   });
 
@@ -105,6 +110,32 @@ void main() {
         'https://www.google.com/maps/place/Test/data=!3d95.0!4d200.0',
       );
       expect(ZaloParser.extractCoordinatesFromUri(invalidBang), isNull);
+    });
+
+    test('extracts destination pin (last !3d!4d), /maps/search/lat,+lng, and query= param', () {
+      final multiPinDir = Uri.parse(
+        'https://www.google.com/maps/dir/12.20,109.10/12.24,109.19/data=!1m5!3d12.2000!4d109.1000!1m5!3d12.2450!4d109.1950',
+      );
+      expect(
+        ZaloParser.extractCoordinatesFromUri(multiPinDir),
+        const LatLng(12.2450, 109.1950),
+      );
+
+      final searchPathUri = Uri.parse(
+        'https://www.google.com/maps/search/12.2388,+109.1967?entry=tts',
+      );
+      expect(
+        ZaloParser.extractCoordinatesFromUri(searchPathUri),
+        const LatLng(12.2388, 109.1967),
+      );
+
+      final apiQueryUri = Uri.parse(
+        'https://www.google.com/maps/search/?api=1&query=12.2388%2C109.1967',
+      );
+      expect(
+        ZaloParser.extractCoordinatesFromUri(apiQueryUri),
+        const LatLng(12.2388, 109.1967),
+      );
     });
   });
 
@@ -257,6 +288,36 @@ void main() {
       final container = ProviderContainer();
       addTearDown(container.dispose);
       expect(container.read(zaloParserProvider), isA<ZaloParser>());
+    });
+
+    test('normalizes bare maps.app.goo.gl links without https:// and strips invisible Zalo chars', () async {
+      final mockGuard = _MockUrlAllowlistGuard();
+      const normalizedShort = 'https://maps.app.goo.gl/AbCd123';
+      final shortUri = Uri.parse(normalizedShort);
+      final expandedUri = Uri.parse(
+        'https://www.google.com/maps/search/12.2388,+109.1967?entry=tts',
+      );
+
+      when(() => mockGuard.isAllowedUrl(normalizedShort)).thenReturn(true);
+      when(() => mockGuard.validateUrl(normalizedShort)).thenReturn(shortUri);
+      when(() => mockGuard.expandUri(shortUri)).thenAnswer(
+        (_) async => ResolvedGoogleMapsUrl(
+          initialUri: shortUri,
+          finalUri: expandedUri,
+          hopCount: 1,
+          redirectChain: <Uri>[shortUri, expandedUri],
+        ),
+      );
+
+      final parser = ZaloParser(urlAllowlistGuard: mockGuard);
+      final result = await parser.parse(
+        'Giao gấp\u200B maps.app.goo.gl/AbCd123\u200B\nSĐT: 0905\u00A0888\u00A0999',
+      );
+
+      expect(result.phone, '0905888999');
+      expect(result.location, const LatLng(12.2388, 109.1967));
+      expect(result.sourceUrl, shortUri);
+      expect(result.cleanedNote, 'Giao gấp\nSĐT: 0905 888 999');
     });
   });
 }

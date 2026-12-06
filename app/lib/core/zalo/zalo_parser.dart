@@ -78,8 +78,13 @@ class ZaloParser {
 
   final UrlAllowlistGuard _guard;
 
+  static final RegExp _invisibleCharsPattern = RegExp(r'[\u200B-\u200F\uFEFF]');
   static final RegExp _urlPattern = RegExp(
-    r'''https?://[^\s<>"'()\[\]{}]+''',
+    r'''(?:https?://|(?<![A-Za-z0-9.\-])(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.google\.com|www\.google\.com/maps)/)[^\s<>"'()\[\]{}]+''',
+    caseSensitive: false,
+  );
+  static final RegExp _hasSchemePattern = RegExp(
+    r'^https?://',
     caseSensitive: false,
   );
   static final RegExp _trailingPunctuation = RegExp(r'[.,;!?]+$');
@@ -95,32 +100,46 @@ class ZaloParser {
     r'!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)',
   );
   static final RegExp _latLngPairPattern = RegExp(
-    r'(?:^|loc:|[^0-9.\-])(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)(?![0-9.])',
+    r'(?:^|loc:|[^0-9.\-])(-?\d{1,3}(?:\.\d+)?)\s*,\s*\+?(-?\d{1,3}(?:\.\d+)?)(?![0-9.])',
+    caseSensitive: false,
+  );
+  static final RegExp _searchPathLatLngPattern = RegExp(
+    r'/maps/search/(-?\d{1,3}(?:\.\d+)?),\+?(-?\d{1,3}(?:\.\d+)?)',
     caseSensitive: false,
   );
   static final RegExp _atViewportPattern = RegExp(
     r'@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)',
   );
 
-  /// Extracts URL strings from [rawText], trimming trailing sentence punctuation.
+  static String _normalizeZaloText(String rawText) => rawText
+      .replaceAll(_invisibleCharsPattern, '')
+      .replaceAll('\u00A0', ' ');
+
+  /// Extracts URL strings from [rawText], trimming trailing sentence punctuation
+  /// and prepending `https://` for bare Google Maps links pasted from Zalo.
   static List<String> extractUrls(String rawText) {
+    final normalized = _normalizeZaloText(rawText);
     final urls = <String>[];
-    for (final match in _urlPattern.allMatches(rawText)) {
+    for (final match in _urlPattern.allMatches(normalized)) {
       final raw = match.group(0);
       if (raw == null) {
         continue;
       }
       final cleaned = raw.replaceAll(_trailingPunctuation, '');
-      if (cleaned.isNotEmpty) {
-        urls.add(cleaned);
+      if (cleaned.isEmpty) {
+        continue;
       }
+      urls.add(
+        _hasSchemePattern.hasMatch(cleaned) ? cleaned : 'https://$cleaned',
+      );
     }
     return urls;
   }
 
   /// Extracts and normalizes a Vietnamese phone number (`0...`) from [rawText].
   static String? extractVietnamPhone(String rawText) {
-    final textWithoutUrls = _stripUrls(rawText);
+    final normalized = _normalizeZaloText(rawText);
+    final textWithoutUrls = _stripUrls(normalized);
 
     final mobileMatch = _vnMobilePattern.firstMatch(textWithoutUrls);
     if (mobileMatch != null) {
@@ -142,38 +161,35 @@ class ZaloParser {
   }
 
   /// Extracts `{ lat, lng }` from a Google Maps [uri] in strict priority:
-  /// `!3d!4d` -> `q=/ll=` -> `@lat,lng`.
+  /// `!3d!4d` -> `q=/ll=/query=` -> `@lat,lng` (or `/maps/search/lat,lng`).
   static LatLng? extractCoordinatesFromUri(Uri uri) {
     final rawString = uri.toString();
     final decodedString = _safeDecodeFull(rawString);
 
-    // Priority 1: !3d<lat>!4d<lng> (exact place pin)
+    // Priority 1: !3d<lat>!4d<lng> (prefer last valid pin for /dir/ or multi-pin URLs)
     final bangCoord =
-        _extractFirstValidPair(_bang3d4dPattern, rawString) ??
-        _extractFirstValidPair(_bang3d4dPattern, decodedString);
+        _extractLastValidPair(_bang3d4dPattern, rawString) ??
+        _extractLastValidPair(_bang3d4dPattern, decodedString);
     if (bangCoord != null) {
       return bangCoord;
     }
 
-    // Priority 2: q= or ll= query parameters
-    final qParam = uri.queryParameters['q'];
-    if (qParam != null) {
-      final qCoord = _extractLatLngFromText(qParam);
-      if (qCoord != null) {
-        return qCoord;
-      }
-    }
-    final llParam = uri.queryParameters['ll'];
-    if (llParam != null) {
-      final llCoord = _extractLatLngFromText(llParam);
-      if (llCoord != null) {
-        return llCoord;
+    // Priority 2: q=, ll=, or query= query parameters
+    for (final key in const <String>['q', 'll', 'query']) {
+      final param = uri.queryParameters[key];
+      if (param != null) {
+        final coord = _extractLatLngFromText(param);
+        if (coord != null) {
+          return coord;
+        }
       }
     }
 
-    // Priority 3: @<lat>,<lng> (viewport center fallback)
+    // Priority 3: @<lat>,<lng> viewport center or /maps/search/<lat>,<lng>
     return _extractFirstValidPair(_atViewportPattern, rawString) ??
-        _extractFirstValidPair(_atViewportPattern, decodedString);
+        _extractFirstValidPair(_atViewportPattern, decodedString) ??
+        _extractFirstValidPair(_searchPathLatLngPattern, rawString) ??
+        _extractFirstValidPair(_searchPathLatLngPattern, decodedString);
   }
 
   /// Parses [rawText] from Zalo Share and resolves any allowlisted Maps link.
@@ -275,7 +291,7 @@ class ZaloParser {
   static String _stripUrls(String text) => text.replaceAll(_urlPattern, ' ');
 
   static String _buildCleanedNote(String rawText) {
-    final withoutUrls = _stripUrls(rawText);
+    final withoutUrls = _stripUrls(_normalizeZaloText(rawText));
     final lines = withoutUrls
         .split(RegExp(r'\r?\n'))
         .map((String line) => line.replaceAll(RegExp(r'[ \t]+'), ' ').trim())
@@ -311,6 +327,19 @@ class ZaloParser {
       }
     }
     return null;
+  }
+
+  static LatLng? _extractLastValidPair(RegExp pattern, String input) {
+    LatLng? lastValid;
+    for (final match in pattern.allMatches(input)) {
+      final lat = double.tryParse(match.group(1) ?? '');
+      final lng = double.tryParse(match.group(2) ?? '');
+      final valid = _toValidLatLng(lat, lng);
+      if (valid != null) {
+        lastValid = valid;
+      }
+    }
+    return lastValid;
   }
 
   static LatLng? _toValidLatLng(double? lat, double? lng) {
