@@ -7,7 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   group('GmapsLauncher URI builders', () {
-    test('builds exact google.navigation and web fallback URIs', () {
+    test('builds exact google.navigation and web fallback URIs without scientific notation', () {
       expect(
         GmapsLauncher.buildNavigationUri(12.2388, 109.1967).toString(),
         'google.navigation:q=12.2388,109.1967',
@@ -15,6 +15,10 @@ void main() {
       expect(
         GmapsLauncher.buildWebFallbackUri(12.2388, 109.1967).toString(),
         'https://www.google.com/maps/dir/?api=1&destination=12.2388%2C109.1967',
+      );
+      expect(
+        GmapsLauncher.buildNavigationUri(0.000001, -0.0).toString(),
+        'google.navigation:q=0.000001,0',
       );
     });
   });
@@ -80,6 +84,19 @@ void main() {
       );
       expect(fallbackRes.launched, isTrue);
       expect(fallbackRes.mode, GmapsLaunchMode.webFallback);
+
+      // Falls back to platformDefault when externalApplication returns false for web URL.
+      final platformDefaultLauncher = GmapsLauncher(
+        canLaunch: (Uri uri) async => uri.scheme == 'https',
+        launch: (Uri uri, {LaunchMode mode = LaunchMode.platformDefault}) async =>
+            mode == LaunchMode.platformDefault,
+      );
+      final platformRes = await platformDefaultLauncher.launchNavigation(
+        lat: 12.2388,
+        lng: 109.1967,
+      );
+      expect(platformRes.launched, isTrue);
+      expect(platformRes.mode, GmapsLaunchMode.webFallback);
     });
 
     test('returns failed safely when both native and web launch fail', () async {

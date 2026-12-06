@@ -45,6 +45,7 @@ void main() {
       expect(formatDistance(0), '0 m');
       expect(formatDistance(450.4), '450 m');
       expect(formatDistance(999), '999 m');
+      expect(formatDistance(999.6), '1.0 km');
       expect(formatDistance(1000), '1.0 km');
       expect(formatDistance(2460), '2.5 km');
     });
@@ -169,6 +170,23 @@ void main() {
       expect(route.stops[0].legDistanceMeters, isNotNull);
       expect(route.stops[1].legDistanceMeters, isNull);
       expect(route.stops[2].legDistanceMeters, isNull);
+    });
+
+    test('treats out-of-range coordinates as unlocated without throwing and does not mutate input list', () {
+      const origin = LatLng(12.2388, 109.1967);
+      final validOrder = _makeOrder(id: 'valid', lat: 12.2450, lng: 109.1967);
+      final corruptOrder = validOrder.copyWith(id: 'corrupt', lat: 95.0, lng: 109.0);
+      final input = <Order>[corruptOrder, validOrder];
+
+      final route = buildNearestNeighborRoute(origin, input);
+
+      expect(input.map((Order o) => o.id), <String>['corrupt', 'valid']);
+      expect(route.unlocatedCount, 1);
+      expect(route.orderedOrders.map((Order o) => o.id), <String>[
+        'valid',
+        'corrupt',
+      ]);
+      expect(route.stops[1].legDistanceMeters, isNull);
     });
   });
 }

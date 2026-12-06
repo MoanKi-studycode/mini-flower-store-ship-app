@@ -37,7 +37,7 @@ double haversineDistanceKm(LatLng a, LatLng b) =>
 /// Formats distance for large-font delivery cards (e.g. `450 m` or `2.4 km`).
 String formatDistance(double meters) {
   final safeMeters = meters.isFinite && meters > 0 ? meters : 0.0;
-  if (safeMeters < 1000) {
+  if (safeMeters.round() < 1000) {
     return '${safeMeters.round()} m';
   }
   return '${(safeMeters / 1000.0).toStringAsFixed(1)} km';
@@ -147,13 +147,15 @@ PlannedDeliveryRoute buildNearestNeighborRoute(
     );
   }
 
+  const double tieEpsilonMeters = 1e-6;
+
   final remaining = <Order>[];
   final unlocated = <Order>[];
 
   for (final order in orders) {
     final lat = order.lat;
     final lng = order.lng;
-    if (lat != null && lng != null && lat.isFinite && lng.isFinite) {
+    if (_isValidCoordinate(lat, lng)) {
       remaining.add(order);
     } else {
       unlocated.add(order);
@@ -173,11 +175,13 @@ PlannedDeliveryRoute buildNearestNeighborRoute(
       final candidatePos = LatLng(candidate.lat!, candidate.lng!);
       final distance = haversineDistanceMeters(current, candidatePos);
 
-      if (distance < bestDistance) {
+      final diff = distance - bestDistance;
+      if (diff < -tieEpsilonMeters) {
         bestDistance = distance;
         bestIndex = i;
-      } else if (distance == bestDistance &&
+      } else if (diff.abs() <= tieEpsilonMeters &&
           _compareOrderTieBreak(candidate, remaining[bestIndex]) < 0) {
+        bestDistance = distance;
         bestIndex = i;
       }
     }
@@ -220,6 +224,16 @@ List<Order> sortNearestToFarthest(LatLng origin, List<Order> orders) =>
     buildNearestNeighborRoute(origin, orders).orderedOrders;
 
 double _degreesToRadians(double degrees) => degrees * (math.pi / 180.0);
+
+bool _isValidCoordinate(double? lat, double? lng) =>
+    lat != null &&
+    lng != null &&
+    lat.isFinite &&
+    lng.isFinite &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180;
 
 int _compareOrderTieBreak(Order a, Order b) {
   final timeCmp = a.scheduledAt.toUtc().compareTo(b.scheduledAt.toUtc());

@@ -67,14 +67,18 @@ class GmapsLauncher {
   }) => launchUrl(uri, mode: mode);
 
   /// Builds native Android Google Maps navigation URI: `google.navigation:q=lat,lng`.
-  static Uri buildNavigationUri(double lat, double lng) =>
-      Uri.parse('google.navigation:q=$lat,$lng');
+  static Uri buildNavigationUri(double lat, double lng) => Uri.parse(
+    'google.navigation:q=${_formatCoordinate(lat)},${_formatCoordinate(lng)}',
+  );
 
   /// Builds web fallback URI: `https://www.google.com/maps/dir/?api=1&destination=lat,lng`.
   static Uri buildWebFallbackUri(double lat, double lng) => Uri.https(
     'www.google.com',
     '/maps/dir/',
-    <String, String>{'api': '1', 'destination': '$lat,$lng'},
+    <String, String>{
+      'api': '1',
+      'destination': '${_formatCoordinate(lat)},${_formatCoordinate(lng)}',
+    },
   );
 
   /// Launches Google Maps navigation to [lat], [lng] with safe web fallback.
@@ -100,7 +104,8 @@ class GmapsLauncher {
     }
 
     final webUri = buildWebFallbackUri(lat, lng);
-    if (await _tryLaunch(webUri, mode: LaunchMode.externalApplication)) {
+    if (await _tryLaunch(webUri, mode: LaunchMode.externalApplication) ||
+        await _tryLaunch(webUri, mode: LaunchMode.platformDefault)) {
       return GmapsLaunchResult(
         launched: true,
         mode: GmapsLaunchMode.webFallback,
@@ -146,6 +151,14 @@ class GmapsLauncher {
     } catch (_) {
       return false;
     }
+  }
+
+  static String _formatCoordinate(double value) {
+    final fixed = value.toStringAsFixed(6);
+    final trimmed = fixed
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+    return trimmed == '-0' ? '0' : trimmed;
   }
 
   static bool _isValidCoordinates(double lat, double lng) =>
