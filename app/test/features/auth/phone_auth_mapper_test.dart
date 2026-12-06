@@ -26,10 +26,18 @@ void main() {
       );
     });
 
-    test('converts +84 and 84 country prefixes to leading 0', () {
+    test('converts +84, +84(0), 0084, and 84 country prefixes to leading 0', () {
       expect(mapPhoneToShopEmail('+84905111222'), '0905111222@shop.local');
       expect(
         mapPhoneToShopEmail('+84 905 111 222'),
+        '0905111222@shop.local',
+      );
+      expect(
+        mapPhoneToShopEmail('+84 (0) 905 111 222'),
+        '0905111222@shop.local',
+      );
+      expect(
+        mapPhoneToShopEmail('0084 905.111.222'),
         '0905111222@shop.local',
       );
       expect(mapPhoneToShopEmail('84905111222'), '0905111222@shop.local');
@@ -49,6 +57,8 @@ void main() {
         '',
         '   ',
         '0905111',
+        '09051112229',
+        '0258381234',
         '0905111222333',
         'abc0905111222',
         '0123456789',

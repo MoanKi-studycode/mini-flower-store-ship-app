@@ -143,5 +143,65 @@ void main() {
       expect(token, isNull);
       expect(manager.isListening, isTrue);
     });
+
+    test(
+      'skips redundant Firestore writes when refreshed token is unchanged',
+      () async {
+        final savedCalls = <(String, String?)>[];
+        final manager = FcmTokenManager(
+          messaging: mockMessaging,
+          saveToken: ({
+            required String uid,
+            required String? fcmToken,
+            required DateTime updatedAt,
+          }) async {
+            savedCalls.add((uid, fcmToken));
+          },
+        );
+        addTearDown(manager.dispose);
+
+        await manager.registerForMember('uid-bo');
+        tokenRefreshController.add('fcm-token-1');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        expect(savedCalls, hasLength(1));
+      },
+    );
+
+    test(
+      'aborts stale registerForMember if sign-out occurs while getToken is in flight',
+      () async {
+        final tokenCompleter = Completer<String?>();
+        // ignore: deprecated_member_use
+        when(() => mockMessaging.getToken()).thenAnswer(
+          (_) => tokenCompleter.future,
+        );
+
+        final savedCalls = <(String, String?)>[];
+        final manager = FcmTokenManager(
+          messaging: mockMessaging,
+          saveToken: ({
+            required String uid,
+            required String? fcmToken,
+            required DateTime updatedAt,
+          }) async {
+            savedCalls.add((uid, fcmToken));
+          },
+        );
+        addTearDown(manager.dispose);
+
+        final registerFuture = manager.registerForMember('uid-bo');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        await manager.clearOnSignOut('uid-bo');
+        tokenCompleter.complete('late-stale-token');
+        final result = await registerFuture;
+
+        expect(result, isNull);
+        expect(manager.isListening, isFalse);
+        verifyNever(() => mockMessaging.subscribeToTopic(any()));
+        expect(savedCalls, <(String, String?)>[('uid-bo', null)]);
+      },
+    );
   });
 }

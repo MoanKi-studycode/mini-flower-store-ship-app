@@ -1,5 +1,6 @@
 import 'package:flower_ship_app/core/firebase/firebase_providers.dart';
 import 'package:flower_ship_app/core/router/main_shell_scaffold.dart';
+import 'package:flower_ship_app/features/auth/presentation/auth_controller.dart';
 import 'package:flower_ship_app/features/auth/presentation/login_screen.dart';
 import 'package:flower_ship_app/features/create_order/presentation/create_order_screen.dart';
 import 'package:flower_ship_app/features/delivery_map/presentation/delivery_map_screen.dart';
@@ -59,10 +60,20 @@ final authStateChangesProvider = StreamProvider<AuthStatus>((ref) {
 
 /// Current synchronous [AuthStatus] consumed by [appRouterProvider].
 ///
+/// Holds [AuthStatus.unauthenticated] while [loginControllerProvider] is still
+/// verifying `family_members/{uid}.isActive` so inactive accounts never flash
+/// into the Main shell before being signed out.
+///
 /// Easily overridden in widget/unit tests without mocking Firebase.
 final authStatusProvider = Provider<AuthStatus>((ref) {
   final bootstrap = ref.watch(firebaseBootstrapResultProvider);
   if (!bootstrap.initialized) {
+    return AuthStatus.unauthenticated;
+  }
+  final isVerifyingLogin = ref.watch(
+    loginControllerProvider.select((state) => state.isSubmitting),
+  );
+  if (isVerifyingLogin) {
     return AuthStatus.unauthenticated;
   }
   final asyncStatus = ref.watch(authStateChangesProvider);

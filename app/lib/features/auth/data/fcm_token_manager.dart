@@ -38,6 +38,8 @@ class FcmTokenManager {
 
   StreamSubscription<String>? _tokenRefreshSubscription;
   String? _activeUid;
+  String? _lastSyncedUid;
+  String? _lastSyncedToken;
   bool _disposed = false;
 
   bool get isListening => _tokenRefreshSubscription != null;
@@ -74,17 +76,28 @@ class FcmTokenManager {
       // Cloud Functions v2 sends via standard FCM registration tokens (`token`).
       // ignore: deprecated_member_use
       currentToken = await messaging.getToken();
+      if (_disposed || _activeUid != trimmedUid) {
+        return null;
+      }
       if (currentToken != null && currentToken.trim().isNotEmpty) {
-        await _persistToken(trimmedUid, currentToken.trim());
+        await _persistTokenIfChanged(trimmedUid, currentToken.trim());
       }
     } catch (error) {
       debugPrint('FcmTokenManager: getToken/persist failed: $error');
+    }
+
+    if (_disposed || _activeUid != trimmedUid) {
+      return null;
     }
 
     try {
       await messaging.subscribeToTopic(topicName);
     } catch (error) {
       debugPrint('FcmTokenManager: subscribeToTopic($topicName) failed: $error');
+    }
+
+    if (_disposed || _activeUid != trimmedUid) {
+      return null;
     }
 
     await _attachTokenRefreshListener(trimmedUid);
@@ -97,6 +110,8 @@ class FcmTokenManager {
   Future<void> clearOnSignOut(String? uid) async {
     final targetUid = (uid ?? _activeUid)?.trim();
     _activeUid = null;
+    _lastSyncedUid = null;
+    _lastSyncedToken = null;
     await stopListening();
 
     final messaging = _resolvedMessaging;
@@ -148,7 +163,7 @@ class FcmTokenManager {
           return;
         }
         unawaited(
-          _persistToken(uid, trimmedToken).catchError((Object error) {
+          _persistTokenIfChanged(uid, trimmedToken).catchError((Object error) {
             debugPrint('FcmTokenManager: onTokenRefresh persist failed: $error');
           }),
         );
@@ -157,6 +172,15 @@ class FcmTokenManager {
         debugPrint('FcmTokenManager: onTokenRefresh stream error: $error');
       },
     );
+  }
+
+  Future<void> _persistTokenIfChanged(String uid, String fcmToken) async {
+    if (_lastSyncedUid == uid && _lastSyncedToken == fcmToken) {
+      return;
+    }
+    await _persistToken(uid, fcmToken);
+    _lastSyncedUid = uid;
+    _lastSyncedToken = fcmToken;
   }
 
   Future<void> _persistToken(String uid, String? fcmToken) async {

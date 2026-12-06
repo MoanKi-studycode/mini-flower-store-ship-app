@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flower_ship_app/core/firebase/firebase_bootstrap.dart';
+import 'package:flower_ship_app/core/firebase/firebase_providers.dart';
 import 'package:flower_ship_app/core/models/family_member.dart';
+import 'package:flower_ship_app/core/router/app_router.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
 import 'package:flower_ship_app/features/auth/auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -117,5 +120,56 @@ void main() {
       await tester.pump();
       expect(find.byIcon(Icons.visibility_off_rounded), findsOneWidget);
     });
+
+    test(
+      'authStatusProvider stays unauthenticated while LoginController verifies isActive',
+      () async {
+        final completer = Completer<FamilyMember>();
+        when(
+          () => mockRepo.signInWithPhoneAndPassword(
+            rawPhone: any(named: 'rawPhone'),
+            password: any(named: 'password'),
+          ),
+        ).thenAnswer((_) => completer.future);
+
+        final container = ProviderContainer(
+          overrides: [
+            firebaseBootstrapResultProvider.overrideWithValue(
+              const FirebaseBootstrapResult(
+                initialized: true,
+                offlinePersistenceEnabled: true,
+              ),
+            ),
+            authStateChangesProvider.overrideWithValue(
+              const AsyncData<AuthStatus>(AuthStatus.authenticated),
+            ),
+            authRepositoryProvider.overrideWithValue(mockRepo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        expect(container.read(authStatusProvider), AuthStatus.authenticated);
+
+        final signInFuture = container
+            .read(loginControllerProvider.notifier)
+            .signIn(rawPhone: '0905111222', password: 'secret');
+
+        // While verifying isActive, router must NOT flash Main shell.
+        expect(container.read(authStatusProvider), AuthStatus.unauthenticated);
+
+        completer.complete(
+          FamilyMember(
+            uid: 'uid-bo',
+            displayName: 'Bố',
+            phone: '0905111222',
+            isActive: true,
+            createdAt: DateTime.utc(2026, 12, 1),
+          ),
+        );
+        await signInFuture;
+
+        expect(container.read(authStatusProvider), AuthStatus.authenticated);
+      },
+    );
   });
 }
