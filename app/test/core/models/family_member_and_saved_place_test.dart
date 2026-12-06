@@ -5,6 +5,7 @@ import 'package:flower_ship_app/core/models/saved_place.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
+// ignore: subtype_of_sealed_class
 class _MockDocumentSnapshot extends Mock
     implements DocumentSnapshot<Map<String, dynamic>> {}
 
