@@ -164,6 +164,38 @@ void main() {
           ),
         ),
       );
+
+      // Backslashes & Google open-redirector paths must be rejected.
+      expect(
+        () => guard.validateUrl(r'https://maps.google.com\@evil.com'),
+        throwsA(
+          isA<UrlAllowlistException>().having(
+            (UrlAllowlistException e) => e.code,
+            'code',
+            UrlAllowlistErrorCode.invalidUrl,
+          ),
+        ),
+      );
+      expect(
+        () => guard.validateUrl('https://www.google.com/url?q=https://evil.com'),
+        throwsA(
+          isA<UrlAllowlistException>().having(
+            (UrlAllowlistException e) => e.code,
+            'code',
+            UrlAllowlistErrorCode.disallowedPath,
+          ),
+        ),
+      );
+      expect(
+        () => guard.validateUrl('https://www.google.com/amp/s/evil.com'),
+        throwsA(
+          isA<UrlAllowlistException>().having(
+            (UrlAllowlistException e) => e.code,
+            'code',
+            UrlAllowlistErrorCode.disallowedPath,
+          ),
+        ),
+      );
     });
   });
 
@@ -361,6 +393,53 @@ void main() {
           ),
         ),
       );
+
+      // Malformed or backslash-injected Location header returns UrlAllowlistException(invalidUrl).
+      final badLocAdapter = _StubHttpClientAdapter(
+        (_, __, ___) async => _redirectResponse(302, r'https://evil.com\@maps.google.com'),
+      );
+      final badLocGuard = UrlAllowlistGuard(dio: _buildStubDio(badLocAdapter));
+      await expectLater(
+        () => badLocGuard.expand('https://maps.app.goo.gl/badloc'),
+        throwsA(
+          isA<UrlAllowlistException>().having(
+            (UrlAllowlistException e) => e.code,
+            'code',
+            UrlAllowlistErrorCode.invalidUrl,
+          ),
+        ),
+      );
+    });
+
+    test('falls back to GET with followRedirects: false when HEAD returns 405', () async {
+      final adapter = _StubHttpClientAdapter((RequestOptions options, _, __) async {
+        if (options.uri.host == 'maps.app.goo.gl') {
+          if (options.method == 'HEAD') {
+            return ResponseBody.fromString('', 405);
+          }
+          return _redirectResponse(
+            302,
+            'https://www.google.com/maps/place/!3d12.2388!4d109.1967',
+          );
+        }
+        return _okResponse();
+      });
+      final guard = UrlAllowlistGuard(dio: _buildStubDio(adapter));
+
+      final resolved = await guard.expand('https://maps.app.goo.gl/get-fallback');
+      expect(resolved.hopCount, 1);
+      expect(
+        resolved.finalUri.toString(),
+        'https://www.google.com/maps/place/!3d12.2388!4d109.1967',
+      );
+      expect(
+        adapter.requests.map((RequestOptions r) => r.method).toList(),
+        <String>['HEAD', 'GET', 'HEAD'],
+      );
+      expect(
+        adapter.requests.every((RequestOptions r) => r.followRedirects == false),
+        isTrue,
+      );
     });
   });
 
@@ -392,8 +471,12 @@ void main() {
       );
     });
 
-    test('enforces total timeout budget across slow responses', () async {
-      final slowAdapter = _StubHttpClientAdapter((_, __, ___) async {
+    test('enforces total timeout budget across slow responses and cancels token', () async {
+      var tokenCancelled = false;
+      final slowAdapter = _StubHttpClientAdapter((_, __, Future<void>? cancelFuture) async {
+        if (cancelFuture != null) {
+          unawaited(cancelFuture.then((_) => tokenCancelled = true));
+        }
         await Future<void>.delayed(const Duration(milliseconds: 120));
         return _okResponse();
       });
@@ -412,6 +495,8 @@ void main() {
           ),
         ),
       );
+      await Future<void>.delayed(Duration.zero);
+      expect(tokenCancelled, isTrue);
     });
 
     test('urlAllowlistGuardProvider resolves in ProviderContainer', () {

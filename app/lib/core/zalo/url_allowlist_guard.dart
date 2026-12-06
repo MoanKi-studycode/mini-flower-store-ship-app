@@ -10,6 +10,7 @@ enum UrlAllowlistErrorCode {
   disallowedScheme,
   disallowedHost,
   disallowedPort,
+  disallowedPath,
   userInfoNotAllowed,
   tooManyRedirects,
   missingRedirectLocation,
@@ -114,6 +115,7 @@ class UrlAllowlistGuard {
 
   static const int defaultMaxHops = 3;
   static const Duration defaultTimeout = Duration(milliseconds: 3000);
+  static final RegExp _unsafeRawChars = RegExp(r'[\x00-\x1F\x7F\\]');
 
   final Dio _dio;
   final int maxHops;
@@ -122,10 +124,10 @@ class UrlAllowlistGuard {
   /// Parses and validates [rawUrl] against the strict Google Maps allowlist.
   Uri validateUrl(String rawUrl) {
     final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) {
+    if (trimmed.isEmpty || _unsafeRawChars.hasMatch(trimmed)) {
       throw const UrlAllowlistException(
         code: UrlAllowlistErrorCode.invalidUrl,
-        message: 'URL chia sẻ không được để trống.',
+        message: 'URL chia sẻ không hợp lệ hoặc chứa ký tự điều khiển.',
       );
     }
     final parsed = Uri.tryParse(trimmed);
@@ -177,9 +179,25 @@ class UrlAllowlistGuard {
     if (!allowedHosts.contains(host)) {
       throw UrlAllowlistException(
         code: UrlAllowlistErrorCode.disallowedHost,
-        message: 'Tên miền "$host" không nằm trong danh sách Google Maps cho phép.',
+        message:
+            'Tên miền "$host" không nằm trong danh sách Google Maps cho phép.',
         uri: uri,
       );
+    }
+
+    // Block known Google open-redirector / AMP proxy paths on www.google.com.
+    if (host == 'www.google.com') {
+      final path = uri.path.toLowerCase();
+      if (path == '/url' ||
+          path.startsWith('/url/') ||
+          path == '/amp' ||
+          path.startsWith('/amp/')) {
+        throw UrlAllowlistException(
+          code: UrlAllowlistErrorCode.disallowedPath,
+          message: 'Đường dẫn chuyển hướng trung gian trên Google không được phép.',
+          uri: uri,
+        );
+      }
     }
 
     return uri;
@@ -226,7 +244,8 @@ class UrlAllowlistGuard {
       if (remaining <= Duration.zero) {
         throw UrlAllowlistException(
           code: UrlAllowlistErrorCode.timeout,
-          message: 'Hết thời gian mở rộng liên kết Google Maps (${timeout.inMilliseconds}ms).',
+          message:
+              'Hết thời gian mở rộng liên kết Google Maps (${timeout.inMilliseconds}ms).',
           uri: currentUri,
         );
       }
@@ -243,8 +262,8 @@ class UrlAllowlistGuard {
           );
         }
 
-        final location = response.headers.value('location')?.trim();
-        if (location == null || location.isEmpty) {
+        final rawLocation = response.headers.value('location')?.trim();
+        if (rawLocation == null || rawLocation.isEmpty) {
           throw UrlAllowlistException(
             code: UrlAllowlistErrorCode.missingRedirectLocation,
             message: 'Máy chủ chuyển hướng nhưng thiếu header Location.',
@@ -252,7 +271,24 @@ class UrlAllowlistGuard {
           );
         }
 
-        final nextUri = currentUri.resolve(location);
+        if (_unsafeRawChars.hasMatch(rawLocation)) {
+          throw UrlAllowlistException(
+            code: UrlAllowlistErrorCode.invalidUrl,
+            message: 'Header Location chứa ký tự không an toàn.',
+            uri: currentUri,
+          );
+        }
+
+        final parsedLocation = Uri.tryParse(rawLocation);
+        if (parsedLocation == null) {
+          throw UrlAllowlistException(
+            code: UrlAllowlistErrorCode.invalidUrl,
+            message: 'Header Location không phải URI hợp lệ.',
+            uri: currentUri,
+          );
+        }
+
+        final nextUri = currentUri.resolveUri(parsedLocation);
         validateUri(nextUri);
 
         final nextKey = nextUri.toString();
@@ -279,34 +315,88 @@ class UrlAllowlistGuard {
     }
   }
 
-  Future<Response<void>> _sendManualHop(Uri uri, Duration remaining) async {
+  Future<Response<ResponseBody>> _sendManualHop(
+    Uri uri,
+    Duration remaining,
+  ) async {
+    final headResponse = await _requestSingleHop(
+      uri,
+      method: 'HEAD',
+      remaining: remaining,
+      allowMethodFallback: true,
+    );
+
+    final status = headResponse.statusCode ?? 0;
+    if (status == 405 || status == 501) {
+      return _requestSingleHop(
+        uri,
+        method: 'GET',
+        remaining: remaining,
+        allowMethodFallback: false,
+      );
+    }
+    return headResponse;
+  }
+
+  Future<Response<ResponseBody>> _requestSingleHop(
+    Uri uri, {
+    required String method,
+    required Duration remaining,
+    required bool allowMethodFallback,
+  }) async {
+    final cancelToken = CancelToken();
     try {
-      return await _dio
-          .requestUri<void>(
+      final response = await _dio
+          .requestUri<ResponseBody>(
             uri,
+            cancelToken: cancelToken,
             options: Options(
-              method: 'HEAD',
+              method: method,
+              responseType: ResponseType.stream,
               followRedirects: false,
               maxRedirects: 0,
               sendTimeout: remaining,
               receiveTimeout: remaining,
-              validateStatus: (int? status) =>
-                  status != null && status >= 200 && status < 400,
+              validateStatus: (int? status) {
+                if (status == null) {
+                  return false;
+                }
+                if (allowMethodFallback && (status == 405 || status == 501)) {
+                  return true;
+                }
+                return status >= 200 && status < 400;
+              },
             ),
           )
-          .timeout(remaining);
+          .timeout(
+            remaining,
+            onTimeout: () {
+              if (!cancelToken.isCancelled) {
+                cancelToken.cancel('Request exceeded ${timeout.inMilliseconds}ms');
+              }
+              throw TimeoutException(
+                'Exceeded ${timeout.inMilliseconds}ms budget',
+                remaining,
+              );
+            },
+          );
+      // Do not buffer or retain response stream body when inspecting headers.
+      unawaited(response.data?.stream.drain<void>().catchError((_) {}));
+      return response;
     } on TimeoutException catch (error) {
       throw UrlAllowlistException(
         code: UrlAllowlistErrorCode.timeout,
-        message: 'Quá thời gian phản hồi ${timeout.inMilliseconds}ms khi mở liên kết.',
+        message:
+            'Quá thời gian phản hồi ${timeout.inMilliseconds}ms khi mở liên kết.',
         uri: uri,
         cause: error,
       );
     } on DioException catch (error) {
-      if (_isTimeoutDioException(error)) {
+      if (_isTimeoutDioException(error) || CancelToken.isCancel(error)) {
         throw UrlAllowlistException(
           code: UrlAllowlistErrorCode.timeout,
-          message: 'Quá thời gian kết nối (${timeout.inMilliseconds}ms) khi mở liên kết.',
+          message:
+              'Quá thời gian kết nối (${timeout.inMilliseconds}ms) khi mở liên kết.',
           uri: uri,
           cause: error,
         );
