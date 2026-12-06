@@ -279,26 +279,63 @@ class ImageCompressor {
     );
   }
 
-  /// Compresses [sourceFile] to `<= maxBytes` and writes the result to
-  /// [outputPath] (or a sibling `*_compressed.<ext>` file when omitted).
+  /// Compresses [sourceFile] to `<= maxBytes` and writes the result atomically
+  /// to [outputPath] (or a sibling `*_compressed.<ext>` file when omitted).
+  ///
+  /// Throws [ArgumentError] if [outputPath] resolves to the same path as
+  /// [sourceFile] so the original photo is never corrupted in place.
   Future<CompressedImageFileResult> compressToFile(
     File sourceFile, {
     String? outputPath,
     int maxBytes = kMaxCompressedImageBytes,
     CompressFormat format = CompressFormat.webp,
   }) async {
+    final targetPath = outputPath ?? _defaultOutputPath(sourceFile.path, format);
+    final normalizedSource = Uri.file(
+      sourceFile.absolute.path,
+    ).normalizePath().toFilePath();
+    final normalizedTarget = Uri.file(
+      File(targetPath).absolute.path,
+    ).normalizePath().toFilePath();
+    if (normalizedSource == normalizedTarget) {
+      throw ArgumentError.value(
+        targetPath,
+        'outputPath',
+        'outputPath must differ from sourceFile.path to avoid corrupting '
+            'the original photo in place.',
+      );
+    }
+
     final result = await compressFileToBytes(
       sourceFile,
       maxBytes: maxBytes,
       format: format,
     );
 
-    final targetPath = outputPath ?? _defaultOutputPath(sourceFile.path, format);
     final outputFile = File(targetPath);
     if (!await outputFile.parent.exists()) {
       await outputFile.parent.create(recursive: true);
     }
-    await outputFile.writeAsBytes(result.bytes, flush: true);
+
+    // Write to a sibling temp file first and rename into place so an abrupt
+    // app kill never leaves a half-written POD photo on disk.
+    final tempFile = File('$targetPath.part');
+    try {
+      await tempFile.writeAsBytes(result.bytes, flush: true);
+      if (await outputFile.exists()) {
+        await outputFile.delete();
+      }
+      await tempFile.rename(targetPath);
+    } catch (_) {
+      if (await tempFile.exists()) {
+        try {
+          await tempFile.delete();
+        } catch (_) {
+          // Best-effort cleanup of partial file.
+        }
+      }
+      rethrow;
+    }
 
     return CompressedImageFileResult(
       file: outputFile,

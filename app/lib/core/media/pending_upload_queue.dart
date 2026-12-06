@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -63,6 +64,7 @@ class PendingPodUpload {
     required this.enqueuedAt,
     this.retryCount = 0,
     this.lastError,
+    this.uploadedUrl,
   });
 
   factory PendingPodUpload.fromJson(Map<String, dynamic> json) {
@@ -72,6 +74,7 @@ class PendingPodUpload {
     final enqueuedAtRaw = json['enqueuedAt'];
     final retryCountRaw = json['retryCount'];
     final lastErrorRaw = json['lastError'];
+    final uploadedUrlRaw = json['uploadedUrl'];
 
     if (orderId is! String || orderId.trim().isEmpty) {
       throw const FormatException('Missing or invalid orderId.');
@@ -96,6 +99,9 @@ class PendingPodUpload {
       lastError: lastErrorRaw is String && lastErrorRaw.isNotEmpty
           ? lastErrorRaw
           : null,
+      uploadedUrl: uploadedUrlRaw is String && uploadedUrlRaw.trim().isNotEmpty
+          ? uploadedUrlRaw.trim()
+          : null,
     );
   }
 
@@ -106,6 +112,11 @@ class PendingPodUpload {
   final int retryCount;
   final String? lastError;
 
+  /// Persisted Storage download URL checkpoint once Storage upload succeeds,
+  /// preventing redundant re-uploads if Firestore update fails on flaky 4G or
+  /// if the OS later evicts the temporary local file.
+  final String? uploadedUrl;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
     'orderId': orderId,
     'localFilePath': localFilePath,
@@ -113,6 +124,7 @@ class PendingPodUpload {
     'enqueuedAt': enqueuedAt.toUtc().toIso8601String(),
     'retryCount': retryCount,
     'lastError': lastError,
+    'uploadedUrl': uploadedUrl,
   };
 
   PendingPodUpload copyWith({
@@ -123,6 +135,8 @@ class PendingPodUpload {
     int? retryCount,
     String? lastError,
     bool clearLastError = false,
+    String? uploadedUrl,
+    bool clearUploadedUrl = false,
   }) {
     return PendingPodUpload(
       orderId: orderId ?? this.orderId,
@@ -131,6 +145,7 @@ class PendingPodUpload {
       enqueuedAt: enqueuedAt ?? this.enqueuedAt,
       retryCount: retryCount ?? this.retryCount,
       lastError: clearLastError ? null : (lastError ?? this.lastError),
+      uploadedUrl: clearUploadedUrl ? null : (uploadedUrl ?? this.uploadedUrl),
     );
   }
 
@@ -143,7 +158,8 @@ class PendingPodUpload {
             contentType == other.contentType &&
             enqueuedAt.toUtc() == other.enqueuedAt.toUtc() &&
             retryCount == other.retryCount &&
-            lastError == other.lastError;
+            lastError == other.lastError &&
+            uploadedUrl == other.uploadedUrl;
   }
 
   @override
@@ -154,6 +170,7 @@ class PendingPodUpload {
     enqueuedAt.toUtc(),
     retryCount,
     lastError,
+    uploadedUrl,
   );
 }
 
@@ -226,6 +243,9 @@ class PendingUploadQueue {
     DateTime Function()? clock,
     this.storageKey = kPendingPodUploadQueueKey,
     this.deleteLocalFileAfterUpload = false,
+    this.retryBackoffBase = const Duration(seconds: 5),
+    this.maxRetryBackoff = const Duration(minutes: 2),
+    this.maxAutoRetryCount = 8,
   }) : _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
        _connectivity = connectivity ?? Connectivity(),
        _storage = storage,
@@ -245,14 +265,29 @@ class PendingUploadQueue {
   final DateTime Function() _clock;
   final String storageKey;
   final bool deleteLocalFileAfterUpload;
+  final Duration retryBackoffBase;
+  final Duration maxRetryBackoff;
+  final int maxAutoRetryCount;
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
+  Timer? _retryTimer;
   bool _isProcessing = false;
+  bool _rerunRequested = false;
   bool _disposed = false;
 
   bool get isListening => _connectivitySubscription != null;
 
   bool get isProcessing => _isProcessing;
+
+  bool get hasScheduledRetry => _retryTimer?.isActive ?? false;
+
+  /// Computes bounded exponential backoff delay for a given 1-based retry count.
+  Duration computeRetryBackoff(int retryCount) {
+    final exponent = math.max(0, math.min(retryCount - 1, 10));
+    final scaledMs = retryBackoffBase.inMilliseconds * (1 << exponent);
+    final cappedMs = math.min(scaledMs, maxRetryBackoff.inMilliseconds);
+    return Duration(milliseconds: cappedMs);
+  }
 
   /// Adds or replaces a pending POD upload for [orderId] in [SharedPreferences].
   Future<PendingPodUpload> enqueue({
@@ -365,28 +400,42 @@ class PendingUploadQueue {
     }
   }
 
-  /// Stops listening to connectivity changes.
+  /// Stops listening to connectivity changes and cancels any pending retry timer.
   Future<void> stopListening() async {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await _connectivitySubscription?.cancel();
     _connectivitySubscription = null;
   }
 
-  /// Releases resources and cancels the connectivity listener.
+  /// Releases resources and cancels the connectivity listener and timers.
   Future<void> dispose() async {
     _disposed = true;
     await stopListening();
   }
 
   /// Processes all queued POD uploads sequentially when online.
+  ///
+  /// - If a photo was already uploaded to Storage (`uploadedUrl != null`) and
+  ///   only the Firestore update previously failed, skips re-uploading even if
+  ///   the OS later evicted the local temp file.
+  /// - Stops mid-batch if connectivity drops offline so remaining items do not
+  ///   burn retry attempts.
+  /// - Schedules an exponential backoff retry when failures occur while
+  ///   [isListening] is active on a flaky connection.
   Future<ProcessQueueReport> processQueue() async {
     if (_disposed) {
       return const ProcessQueueReport();
     }
     if (_isProcessing) {
+      _rerunRequested = true;
       return const ProcessQueueReport.alreadyRunning();
     }
 
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _isProcessing = true;
+    var shouldRerun = false;
     try {
       final connectivityResults = await _connectivity.checkConnectivity();
       if (!hasNetworkConnection(connectivityResults)) {
@@ -401,6 +450,7 @@ class PendingUploadQueue {
       final uploaded = <String>[];
       final failed = <String>[];
       final droppedMissing = <String>[];
+      var minFailedRetryCount = maxAutoRetryCount + 1;
 
       for (final item in snapshot) {
         if (_disposed) {
@@ -408,36 +458,50 @@ class PendingUploadQueue {
         }
 
         final file = File(item.localFilePath);
-        if (!await file.exists()) {
-          await _removeIfMatching(item);
-          droppedMissing.add(item.orderId);
-          continue;
-        }
-
         try {
-          var bytes = await file.readAsBytes();
-          if (bytes.isEmpty) {
-            await _removeIfMatching(item);
-            droppedMissing.add(item.orderId);
-            continue;
-          }
+          var downloadUrl = item.uploadedUrl;
 
-          var contentType = item.contentType;
-          if (bytes.length > kMaxCompressedImageBytes) {
-            final compressed = await _imageCompressor.compressBytes(
-              bytes,
-              maxBytes: kMaxCompressedImageBytes,
-              format: CompressFormat.webp,
+          if (downloadUrl == null) {
+            if (!await file.exists()) {
+              await _removeIfMatching(item);
+              droppedMissing.add(item.orderId);
+              continue;
+            }
+
+            final Uint8List rawBytes;
+            try {
+              rawBytes = await file.readAsBytes();
+            } on PathNotFoundException {
+              await _removeIfMatching(item);
+              droppedMissing.add(item.orderId);
+              continue;
+            }
+
+            if (rawBytes.isEmpty) {
+              await _removeIfMatching(item);
+              droppedMissing.add(item.orderId);
+              continue;
+            }
+
+            var bytesToUpload = rawBytes;
+            var contentType = item.contentType;
+            if (bytesToUpload.length > kMaxCompressedImageBytes) {
+              final compressed = await _imageCompressor.compressBytes(
+                bytesToUpload,
+                maxBytes: kMaxCompressedImageBytes,
+                format: CompressFormat.webp,
+              );
+              bytesToUpload = compressed.bytes;
+              contentType = compressed.mimeType;
+            }
+
+            downloadUrl = await _uploadPhotoBytes(
+              orderId: item.orderId,
+              bytes: bytesToUpload,
+              contentType: contentType,
             );
-            bytes = compressed.bytes;
-            contentType = compressed.mimeType;
+            await _checkpointUploadedUrl(item, downloadUrl);
           }
-
-          final downloadUrl = await _uploadPhotoBytes(
-            orderId: item.orderId,
-            bytes: bytes,
-            contentType: contentType,
-          );
 
           await _updateOrderPodPhotoUrl(
             orderId: item.orderId,
@@ -452,9 +516,27 @@ class PendingUploadQueue {
             await _tryDeleteFile(file);
           }
         } catch (error) {
+          final nextRetryCount = item.retryCount + 1;
           await _recordFailure(item, error.toString());
           failed.add(item.orderId);
+          if (nextRetryCount < minFailedRetryCount) {
+            minFailedRetryCount = nextRetryCount;
+          }
+
+          // Re-check connectivity after an error: if the phone dropped offline
+          // mid-batch, stop immediately instead of burning retries on others.
+          final currentConnectivity = await _connectivity.checkConnectivity();
+          if (!hasNetworkConnection(currentConnectivity)) {
+            break;
+          }
         }
+      }
+
+      if (failed.isNotEmpty &&
+          isListening &&
+          !_disposed &&
+          minFailedRetryCount <= maxAutoRetryCount) {
+        _scheduleRetry(minFailedRetryCount);
       }
 
       return ProcessQueueReport(
@@ -463,8 +545,40 @@ class PendingUploadQueue {
         droppedMissingFileOrderIds: List<String>.unmodifiable(droppedMissing),
       );
     } finally {
+      shouldRerun = _rerunRequested && !_disposed && !hasScheduledRetry;
+      _rerunRequested = false;
       _isProcessing = false;
+      if (shouldRerun) {
+        unawaited(processQueue());
+      }
     }
+  }
+
+  void _scheduleRetry(int retryCount) {
+    _retryTimer?.cancel();
+    final delay = computeRetryBackoff(retryCount);
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (!_disposed && isListening) {
+        unawaited(processQueue());
+      }
+    });
+  }
+
+  Future<void> _checkpointUploadedUrl(
+    PendingPodUpload target,
+    String uploadedUrl,
+  ) async {
+    final current = await getPendingItems();
+    final updated = current.map((entry) {
+      if (entry.orderId == target.orderId &&
+          entry.localFilePath == target.localFilePath &&
+          entry.enqueuedAt.toUtc() == target.enqueuedAt.toUtc()) {
+        return entry.copyWith(uploadedUrl: uploadedUrl);
+      }
+      return entry;
+    }).toList(growable: false);
+    await _saveItems(updated);
   }
 
   Future<String> _uploadPhotoBytes({

@@ -265,6 +265,21 @@ void main() {
         expect(customResult.mimeType, 'image/jpeg');
         expect(customResult.fileExtension, 'jpg');
         expect(await customResult.file.readAsBytes(), payload);
+        expect(await File('$customPath.part').exists(), isFalse);
+      },
+    );
+
+    test(
+      'compressToFile rejects outputPath equal to sourceFile.path',
+      () async {
+        final source = File('${tempDir.path}/same_path.jpg');
+        await source.writeAsBytes(Uint8List(1024));
+        final compressor = ImageCompressor();
+
+        await expectLater(
+          () => compressor.compressToFile(source, outputPath: source.path),
+          throwsArgumentError,
+        );
       },
     );
 
