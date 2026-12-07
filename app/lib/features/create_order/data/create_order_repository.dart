@@ -17,7 +17,18 @@ enum CreateOrderErrorCode {
   photoCompressionFailed,
   photoUploadFailed,
   saveFailed,
+  orderNotFound,
+  orderAlreadyDelivered,
+  orderAlreadyCancelled,
+  cancelReasonRequired,
 }
+
+/// Returns `true` when an order in [status] can still be edited or cancelled.
+///
+/// Matches `PRD.md` UC-03: sellers may edit or cancel both `PENDING` and
+/// `DELIVERING` orders, but terminal states (`DELIVERED`, `CANCELLED`) are locked.
+bool canModifyOrderStatus(OrderStatus status) =>
+    status == OrderStatus.pending || status == OrderStatus.delivering;
 
 /// Domain exception raised when creating or saving a flower order fails.
 @immutable
@@ -73,6 +84,47 @@ class CreateOrderDraft {
   final String? note;
 }
 
+/// Patch payload for editing an existing `PENDING` or `DELIVERING` order.
+///
+/// Updating `bannerText`, `addressText`, or `scheduledAt` while `DELIVERING`
+/// triggers the Cloud Function `notifyOrderChangedWhileDelivering` red alert.
+@immutable
+class EditOrderPatch {
+  const EditOrderPatch({
+    required this.orderId,
+    required this.bannerText,
+    required this.addressText,
+    required this.scheduledAt,
+    required this.note,
+    this.deliveryTimeMode,
+    this.flowerType,
+    this.recipientName,
+    this.recipientPhone,
+    this.paymentStatus,
+    this.codAmount,
+    this.lat,
+    this.lng,
+    this.coordSource,
+    this.updateCoordinates = false,
+  });
+
+  final String orderId;
+  final String? bannerText;
+  final String addressText;
+  final DateTime scheduledAt;
+  final String? note;
+  final DeliveryTimeMode? deliveryTimeMode;
+  final FlowerType? flowerType;
+  final String? recipientName;
+  final String? recipientPhone;
+  final PaymentStatus? paymentStatus;
+  final int? codAmount;
+  final double? lat;
+  final double? lng;
+  final CoordSource? coordSource;
+  final bool updateCoordinates;
+}
+
 /// Generates a unique Firestore document ID for a new order.
 typedef OrderIdGenerator = String Function();
 
@@ -91,9 +143,16 @@ typedef DeleteFlowerPhotoCallback = Future<void> Function(String orderId);
 /// Persists a newly created [Order] into Firestore `orders/{orderId}`.
 typedef SaveOrderCallback = Future<void> Function(Order order);
 
+/// Loads an existing [Order] by [orderId] (`null` when not found).
+typedef FetchOrderCallback = Future<Order?> Function(String orderId);
+
+/// Applies partial field updates onto `orders/{orderId}` in Firestore.
+typedef UpdateOrderFieldsCallback =
+    Future<void> Function(String orderId, Map<String, dynamic> fields);
+
 /// Handles compressing & uploading the flower sample photo (`<= 250KB` WebP to
-/// `orders/{orderId}/flower.webp`) and saving the [Order] with
-/// `expireAt = createdAt + 15 days`.
+/// `orders/{orderId}/flower.webp`), creating orders with
+/// `expireAt = createdAt + 15 days`, and editing/cancelling active orders.
 class CreateOrderRepository {
   CreateOrderRepository({
     FirebaseFirestore? firestore,
@@ -103,6 +162,8 @@ class CreateOrderRepository {
     FlowerPhotoUploader? uploadFlowerPhoto,
     DeleteFlowerPhotoCallback? deleteFlowerPhoto,
     SaveOrderCallback? saveOrder,
+    FetchOrderCallback? fetchOrder,
+    UpdateOrderFieldsCallback? updateOrderFields,
     DateTime Function()? clock,
   }) : _firestore = firestore,
        _storage = storage,
@@ -111,6 +172,8 @@ class CreateOrderRepository {
        _customUploadFlowerPhoto = uploadFlowerPhoto,
        _customDeleteFlowerPhoto = deleteFlowerPhoto,
        _customSaveOrder = saveOrder,
+       _customFetchOrder = fetchOrder,
+       _customUpdateOrderFields = updateOrderFields,
        _clock = clock ?? DateTime.now;
 
   final FirebaseFirestore? _firestore;
@@ -120,6 +183,8 @@ class CreateOrderRepository {
   final FlowerPhotoUploader? _customUploadFlowerPhoto;
   final DeleteFlowerPhotoCallback? _customDeleteFlowerPhoto;
   final SaveOrderCallback? _customSaveOrder;
+  final FetchOrderCallback? _customFetchOrder;
+  final UpdateOrderFieldsCallback? _customUpdateOrderFields;
   final DateTime Function() _clock;
 
   /// Creates and saves a new `PENDING` order in `orders/{orderId}` with
@@ -213,6 +278,250 @@ class CreateOrderRepository {
     }
 
     return order;
+  }
+
+  /// Fetches an existing order by [orderId] (`null` if missing).
+  Future<Order?> fetchOrderById(String orderId) async {
+    final trimmedId = orderId.trim();
+    if (trimmedId.isEmpty) {
+      return null;
+    }
+
+    final customFetch = _customFetchOrder;
+    if (customFetch != null) {
+      return customFetch(trimmedId);
+    }
+
+    final firestore = _firestore ?? FirebaseFirestore.instance;
+    final doc = await firestore
+        .collection(FirestoreCollections.orders)
+        .doc(trimmedId)
+        .get();
+    if (!doc.exists || doc.data() == null) {
+      return null;
+    }
+    return Order.fromFirestore(doc);
+  }
+
+  /// Updates an existing `PENDING` or `DELIVERING` order (`bannerText`,
+  /// `addressText`, `scheduledAt`, `note`, plus optional form fields) and
+  /// stamps `updatedBy` + `updatedAt` so `notifyOrderChangedWhileDelivering`
+  /// fires an urgent red alert when the order is currently `DELIVERING`.
+  Future<Order> updateOrder({
+    required EditOrderPatch patch,
+    required String updatedByUid,
+  }) async {
+    final trimmedUid = updatedByUid.trim();
+    if (trimmedUid.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.unauthenticated,
+        'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      );
+    }
+
+    final trimmedId = patch.orderId.trim();
+    if (trimmedId.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.orderNotFound,
+        'Không tìm thấy mã đơn hoa cần sửa.',
+      );
+    }
+
+    final trimmedAddress = patch.addressText.trim();
+    if (trimmedAddress.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.invalidForm,
+        'Vui lòng nhập địa chỉ giao hoa.',
+      );
+    }
+
+    final existing = await fetchOrderById(trimmedId);
+    if (existing == null) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.orderNotFound,
+        'Đơn hoa không tồn tại hoặc đã bị xóa.',
+      );
+    }
+
+    _assertOrderCanBeModified(existing, actionLabel: 'sửa');
+
+    final nextPaymentStatus = patch.paymentStatus ?? existing.paymentStatus;
+    final nextCodAmount = nextPaymentStatus == PaymentStatus.paidTransfer
+        ? 0
+        : (patch.codAmount ?? existing.codAmount);
+    if (nextCodAmount < 0) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.invalidForm,
+        'Số tiền thu hộ phải lớn hơn hoặc bằng 0.',
+      );
+    }
+
+    final normalizedBanner = _normalizeOptional(patch.bannerText);
+    final normalizedNote = _normalizeOptional(patch.note);
+    final scheduledUtc = patch.scheduledAt.toUtc();
+    final updatedAtUtc = _clock().toUtc();
+
+    final fields = <String, dynamic>{
+      'bannerText': normalizedBanner,
+      'addressText': trimmedAddress,
+      'scheduledAt': Timestamp.fromDate(scheduledUtc),
+      'note': normalizedNote,
+      'updatedBy': trimmedUid,
+      'updatedAt': Timestamp.fromDate(updatedAtUtc),
+      if (patch.deliveryTimeMode != null)
+        'deliveryTimeMode': patch.deliveryTimeMode!.firestoreValue,
+      if (patch.flowerType != null)
+        'flowerType': patch.flowerType!.firestoreValue,
+      if (patch.recipientName != null)
+        'recipientName': _normalizeOptional(patch.recipientName),
+      if (patch.recipientPhone != null)
+        'recipientPhone': _normalizeOptional(patch.recipientPhone),
+      if (patch.paymentStatus != null || patch.codAmount != null) ...<String, dynamic>{
+        'paymentStatus': nextPaymentStatus.firestoreValue,
+        'codAmount': nextCodAmount,
+      },
+      if (patch.updateCoordinates) ...<String, dynamic>{
+        'lat': patch.lat,
+        'lng': patch.lng,
+        'coordSource': patch.coordSource?.firestoreValue,
+      },
+    };
+
+    try {
+      await _applyOrderFieldsUpdate(existing.id, fields);
+    } catch (_) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.saveFailed,
+        'Không thể cập nhật đơn hoa lúc này. Vui lòng thử lại.',
+      );
+    }
+
+    return existing.copyWith(
+      flowerType: patch.flowerType ?? existing.flowerType,
+      bannerText: normalizedBanner,
+      addressText: trimmedAddress,
+      deliveryTimeMode: patch.deliveryTimeMode ?? existing.deliveryTimeMode,
+      scheduledAt: scheduledUtc,
+      note: normalizedNote,
+      recipientName: patch.recipientName != null
+          ? _normalizeOptional(patch.recipientName)
+          : existing.recipientName,
+      recipientPhone: patch.recipientPhone != null
+          ? _normalizeOptional(patch.recipientPhone)
+          : existing.recipientPhone,
+      paymentStatus: nextPaymentStatus,
+      codAmount: nextCodAmount,
+      lat: patch.updateCoordinates ? patch.lat : existing.lat,
+      lng: patch.updateCoordinates ? patch.lng : existing.lng,
+      coordSource: patch.updateCoordinates
+          ? patch.coordSource
+          : existing.coordSource,
+      updatedBy: trimmedUid,
+      updatedAt: updatedAtUtc,
+    );
+  }
+
+  /// Cancels an existing `PENDING` or `DELIVERING` order with a mandatory
+  /// [cancelReason], updating `status = 'CANCELLED'`, `cancelReason`,
+  /// `updatedBy`, and `updatedAt` (keeping `assignedTo` intact so Cloud
+  /// Function `notifyOrderChangedWhileDelivering` alerts the assigned shipper).
+  Future<Order> cancelOrder({
+    required String orderId,
+    required String cancelReason,
+    required String updatedByUid,
+  }) async {
+    final trimmedUid = updatedByUid.trim();
+    if (trimmedUid.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.unauthenticated,
+        'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      );
+    }
+
+    final trimmedId = orderId.trim();
+    if (trimmedId.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.orderNotFound,
+        'Không tìm thấy mã đơn hoa cần hủy.',
+      );
+    }
+
+    final trimmedReason = cancelReason.trim();
+    if (trimmedReason.isEmpty) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.cancelReasonRequired,
+        'Vui lòng nhập lý do hủy đơn hoa.',
+      );
+    }
+
+    final existing = await fetchOrderById(trimmedId);
+    if (existing == null) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.orderNotFound,
+        'Đơn hoa không tồn tại hoặc đã bị xóa.',
+      );
+    }
+
+    _assertOrderCanBeModified(existing, actionLabel: 'hủy');
+
+    final updatedAtUtc = _clock().toUtc();
+    final fields = <String, dynamic>{
+      'status': OrderStatus.cancelled.firestoreValue,
+      'cancelReason': trimmedReason,
+      'updatedBy': trimmedUid,
+      'updatedAt': Timestamp.fromDate(updatedAtUtc),
+    };
+
+    try {
+      await _applyOrderFieldsUpdate(existing.id, fields);
+    } catch (_) {
+      throw const CreateOrderException(
+        CreateOrderErrorCode.saveFailed,
+        'Không thể hủy đơn hoa lúc này. Vui lòng thử lại.',
+      );
+    }
+
+    return existing.copyWith(
+      status: OrderStatus.cancelled,
+      cancelReason: trimmedReason,
+      updatedBy: trimmedUid,
+      updatedAt: updatedAtUtc,
+    );
+  }
+
+  void _assertOrderCanBeModified(
+    Order existing, {
+    required String actionLabel,
+  }) {
+    if (existing.status == OrderStatus.delivered) {
+      throw CreateOrderException(
+        CreateOrderErrorCode.orderAlreadyDelivered,
+        'Đơn hoa đã giao xong, không thể $actionLabel.',
+      );
+    }
+    if (existing.status == OrderStatus.cancelled) {
+      throw CreateOrderException(
+        CreateOrderErrorCode.orderAlreadyCancelled,
+        'Đơn hoa đã bị hủy trước đó, không thể $actionLabel.',
+      );
+    }
+  }
+
+  Future<void> _applyOrderFieldsUpdate(
+    String orderId,
+    Map<String, dynamic> fields,
+  ) async {
+    final customUpdate = _customUpdateOrderFields;
+    if (customUpdate != null) {
+      await customUpdate(orderId, fields);
+      return;
+    }
+
+    final firestore = _firestore ?? FirebaseFirestore.instance;
+    await firestore
+        .collection(FirestoreCollections.orders)
+        .doc(orderId)
+        .update(fields);
   }
 
   Future<Uint8List?> _resolveCompressedPhotoBytes(
