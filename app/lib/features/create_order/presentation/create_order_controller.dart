@@ -866,7 +866,9 @@ class CreateOrderController extends Notifier<CreateOrderState> {
       );
       return updated;
     } on CreateOrderException catch (error) {
+      final syncedOrder = _syncTerminalOrderOnConflict(existing, error.code);
       state = state.copyWith(
+        editingOrder: syncedOrder,
         isSubmitting: false,
         errorMessage: error.message,
       );
@@ -934,7 +936,9 @@ class CreateOrderController extends Notifier<CreateOrderState> {
       );
       return cancelled;
     } on CreateOrderException catch (error) {
+      final syncedOrder = _syncTerminalOrderOnConflict(existing, error.code);
       state = state.copyWith(
+        editingOrder: syncedOrder,
         isCancelling: false,
         errorMessage: error.message,
       );
@@ -947,6 +951,27 @@ class CreateOrderController extends Notifier<CreateOrderState> {
       return null;
     } finally {
       _submitInFlight = false;
+    }
+  }
+
+  Order _syncTerminalOrderOnConflict(
+    Order existing,
+    CreateOrderErrorCode code,
+  ) {
+    if (code == CreateOrderErrorCode.orderAlreadyDelivered) {
+      return existing.copyWith(status: OrderStatus.delivered);
+    }
+    if (code == CreateOrderErrorCode.orderAlreadyCancelled) {
+      return existing.copyWith(status: OrderStatus.cancelled);
+    }
+    return existing;
+  }
+
+  /// Clears edit session state only if it matches [orderId] so leaving an
+  /// edit route never leaks old order data into the Create tab.
+  void clearEditSessionIfMatching(String orderId) {
+    if (state.editingOrder?.id == orderId) {
+      resetForm();
     }
   }
 

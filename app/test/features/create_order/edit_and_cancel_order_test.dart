@@ -365,5 +365,80 @@ void main() {
         expect(submitBtn.onPressed, isNull);
       },
     );
+
+    test(
+      'rejects invalid coordinate pair and locks controller state if order concurrently becomes DELIVERED',
+      () async {
+        var serverOrder = _sampleOrder(status: OrderStatus.delivering);
+        final repo = CreateOrderRepository(
+          fetchOrder: (_) async => serverOrder,
+          updateOrderFields: (id, fields) async {},
+        );
+
+        await expectLater(
+          () => repo.updateOrder(
+            patch: EditOrderPatch(
+              orderId: serverOrder.id,
+              bannerText: 'Test',
+              addressText: serverOrder.addressText,
+              scheduledAt: serverOrder.scheduledAt,
+              note: null,
+              lat: 12.2388,
+              lng: null,
+              updateCoordinates: true,
+            ),
+            updatedByUid: 'uid-tin',
+          ),
+          throwsA(
+            isA<CreateOrderException>().having(
+              (e) => e.code,
+              'code',
+              CreateOrderErrorCode.invalidForm,
+            ),
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            currentOrderAuthorProvider.overrideWithValue(
+              const OrderAuthor(uid: 'uid-tin', displayName: 'Tín'),
+            ),
+            createOrderRepositoryProvider.overrideWithValue(repo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final controller = container.read(
+          createOrderControllerProvider.notifier,
+        );
+        await controller.loadOrderForEdit(serverOrder.id);
+        expect(
+          container.read(createOrderControllerProvider).canModifyEditingOrder,
+          isTrue,
+        );
+
+        // Shipper marks order DELIVERED concurrently on the server.
+        serverOrder = serverOrder.copyWith(status: OrderStatus.delivered);
+
+        final result = await controller.submitEditOrder(
+          addressText: serverOrder.addressText,
+          bannerText: 'Sửa muộn',
+          rawCodAmount: '800000',
+        );
+
+        expect(result, isNull);
+        final nextState = container.read(createOrderControllerProvider);
+        expect(nextState.editingOrder?.status, OrderStatus.delivered);
+        expect(nextState.canModifyEditingOrder, isFalse);
+        expect(nextState.errorMessage, contains('đã giao xong'));
+
+        // Clearing matching edit session prevents state leak back to Create tab.
+        controller.clearEditSessionIfMatching(serverOrder.id);
+        expect(
+          container.read(createOrderControllerProvider).isEditingMode,
+          isFalse,
+        );
+      },
+    );
   });
 }

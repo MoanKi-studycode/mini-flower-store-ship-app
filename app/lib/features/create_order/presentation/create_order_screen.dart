@@ -59,10 +59,12 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   String? _lastConsumedRouteShareText;
   int? _lastConsumedPendingShareId;
   String? _loadedEditOrderId;
+  CreateOrderController? _controllerRef;
 
   @override
   void initState() {
     super.initState();
+    _controllerRef = ref.read(createOrderControllerProvider.notifier);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -70,6 +72,9 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
       if (widget.isEditing) {
         unawaited(_loadEditingOrder(widget.orderId!.trim()));
       } else {
+        if (ref.read(createOrderControllerProvider).isEditingMode) {
+          ref.read(createOrderControllerProvider.notifier).resetForm();
+        }
         _consumeIncomingZaloShares();
       }
     });
@@ -146,6 +151,17 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
 
   @override
   void dispose() {
+    final editId = _loadedEditOrderId;
+    final controller = _controllerRef;
+    if (widget.isEditing && editId != null && controller != null) {
+      Future<void>.microtask(() {
+        try {
+          controller.clearEditSessionIfMatching(editId);
+        } catch (_) {
+          // Safe no-op if ProviderScope was already disposed.
+        }
+      });
+    }
     _searchDebounceTimer?.cancel();
     _bannerController.dispose();
     _codController.dispose();

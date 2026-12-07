@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flower_ship_app/core/firebase/firestore_constants.dart';
 import 'package:flower_ship_app/core/media/image_compressor.dart';
+import 'package:flower_ship_app/core/models/firestore_parsing.dart';
 import 'package:flower_ship_app/core/models/order.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/features/create_order/data/order_form_helpers.dart';
@@ -335,6 +336,100 @@ class CreateOrderRepository {
       );
     }
 
+    if (patch.updateCoordinates) {
+      try {
+        validateOptionalLatLngPair(patch.lat, patch.lng);
+      } catch (_) {
+        throw const CreateOrderException(
+          CreateOrderErrorCode.invalidForm,
+          'Tọa độ giao hàng không hợp lệ.',
+        );
+      }
+    }
+
+    final normalizedBanner = _normalizeOptional(patch.bannerText);
+    final normalizedNote = _normalizeOptional(patch.note);
+    final scheduledUtc = patch.scheduledAt.toUtc();
+    final updatedAtUtc = _clock().toUtc();
+
+    Order buildUpdatedOrder(Order existing) {
+      _assertOrderCanBeModified(existing, actionLabel: 'sửa');
+
+      final nextPaymentStatus = patch.paymentStatus ?? existing.paymentStatus;
+      final nextCodAmount = nextPaymentStatus == PaymentStatus.paidTransfer
+          ? 0
+          : (patch.codAmount ?? existing.codAmount);
+      if (nextCodAmount < 0) {
+        throw const CreateOrderException(
+          CreateOrderErrorCode.invalidForm,
+          'Số tiền thu hộ phải lớn hơn hoặc bằng 0.',
+        );
+      }
+
+      return existing.copyWith(
+        flowerType: patch.flowerType ?? existing.flowerType,
+        bannerText: normalizedBanner,
+        addressText: trimmedAddress,
+        deliveryTimeMode: patch.deliveryTimeMode ?? existing.deliveryTimeMode,
+        scheduledAt: scheduledUtc,
+        note: normalizedNote,
+        recipientName: patch.recipientName != null
+            ? _normalizeOptional(patch.recipientName)
+            : existing.recipientName,
+        recipientPhone: patch.recipientPhone != null
+            ? _normalizeOptional(patch.recipientPhone)
+            : existing.recipientPhone,
+        paymentStatus: nextPaymentStatus,
+        codAmount: nextCodAmount,
+        lat: patch.updateCoordinates ? patch.lat : existing.lat,
+        lng: patch.updateCoordinates ? patch.lng : existing.lng,
+        coordSource: patch.updateCoordinates
+            ? patch.coordSource
+            : existing.coordSource,
+        updatedBy: trimmedUid,
+        updatedAt: updatedAtUtc,
+      );
+    }
+
+    Map<String, dynamic> buildUpdatePayload(Order updated) {
+      return <String, dynamic>{
+        'bannerText': updated.bannerText,
+        'addressText': updated.addressText,
+        'scheduledAt': Timestamp.fromDate(updated.scheduledAt.toUtc()),
+        'note': updated.note,
+        'updatedBy': trimmedUid,
+        'updatedAt': Timestamp.fromDate(updatedAtUtc),
+        if (patch.deliveryTimeMode != null)
+          'deliveryTimeMode': updated.deliveryTimeMode.firestoreValue,
+        if (patch.flowerType != null)
+          'flowerType': updated.flowerType.firestoreValue,
+        if (patch.recipientName != null) 'recipientName': updated.recipientName,
+        if (patch.recipientPhone != null)
+          'recipientPhone': updated.recipientPhone,
+        if (patch.paymentStatus != null ||
+            patch.codAmount != null) ...<String, dynamic>{
+          'paymentStatus': updated.paymentStatus.firestoreValue,
+          'codAmount': updated.codAmount,
+        },
+        if (patch.updateCoordinates) ...<String, dynamic>{
+          'lat': updated.lat,
+          'lng': updated.lng,
+          'coordSource': updated.coordSource?.firestoreValue,
+        },
+      };
+    }
+
+    if (_usesDirectFirestoreMutation) {
+      return _runTransactionalOrderMutation(
+        orderId: trimmedId,
+        actionErrorMessage: 'Không thể cập nhật đơn hoa lúc này. Vui lòng thử lại.',
+        mutate: (existing) {
+          final updated = buildUpdatedOrder(existing);
+          return (updated, buildUpdatePayload(updated));
+        },
+      );
+    }
+
     final existing = await fetchOrderById(trimmedId);
     if (existing == null) {
       throw const CreateOrderException(
@@ -343,49 +438,8 @@ class CreateOrderRepository {
       );
     }
 
-    _assertOrderCanBeModified(existing, actionLabel: 'sửa');
-
-    final nextPaymentStatus = patch.paymentStatus ?? existing.paymentStatus;
-    final nextCodAmount = nextPaymentStatus == PaymentStatus.paidTransfer
-        ? 0
-        : (patch.codAmount ?? existing.codAmount);
-    if (nextCodAmount < 0) {
-      throw const CreateOrderException(
-        CreateOrderErrorCode.invalidForm,
-        'Số tiền thu hộ phải lớn hơn hoặc bằng 0.',
-      );
-    }
-
-    final normalizedBanner = _normalizeOptional(patch.bannerText);
-    final normalizedNote = _normalizeOptional(patch.note);
-    final scheduledUtc = patch.scheduledAt.toUtc();
-    final updatedAtUtc = _clock().toUtc();
-
-    final fields = <String, dynamic>{
-      'bannerText': normalizedBanner,
-      'addressText': trimmedAddress,
-      'scheduledAt': Timestamp.fromDate(scheduledUtc),
-      'note': normalizedNote,
-      'updatedBy': trimmedUid,
-      'updatedAt': Timestamp.fromDate(updatedAtUtc),
-      if (patch.deliveryTimeMode != null)
-        'deliveryTimeMode': patch.deliveryTimeMode!.firestoreValue,
-      if (patch.flowerType != null)
-        'flowerType': patch.flowerType!.firestoreValue,
-      if (patch.recipientName != null)
-        'recipientName': _normalizeOptional(patch.recipientName),
-      if (patch.recipientPhone != null)
-        'recipientPhone': _normalizeOptional(patch.recipientPhone),
-      if (patch.paymentStatus != null || patch.codAmount != null) ...<String, dynamic>{
-        'paymentStatus': nextPaymentStatus.firestoreValue,
-        'codAmount': nextCodAmount,
-      },
-      if (patch.updateCoordinates) ...<String, dynamic>{
-        'lat': patch.lat,
-        'lng': patch.lng,
-        'coordSource': patch.coordSource?.firestoreValue,
-      },
-    };
+    final updated = buildUpdatedOrder(existing);
+    final fields = buildUpdatePayload(updated);
 
     try {
       await _applyOrderFieldsUpdate(existing.id, fields);
@@ -396,29 +450,7 @@ class CreateOrderRepository {
       );
     }
 
-    return existing.copyWith(
-      flowerType: patch.flowerType ?? existing.flowerType,
-      bannerText: normalizedBanner,
-      addressText: trimmedAddress,
-      deliveryTimeMode: patch.deliveryTimeMode ?? existing.deliveryTimeMode,
-      scheduledAt: scheduledUtc,
-      note: normalizedNote,
-      recipientName: patch.recipientName != null
-          ? _normalizeOptional(patch.recipientName)
-          : existing.recipientName,
-      recipientPhone: patch.recipientPhone != null
-          ? _normalizeOptional(patch.recipientPhone)
-          : existing.recipientPhone,
-      paymentStatus: nextPaymentStatus,
-      codAmount: nextCodAmount,
-      lat: patch.updateCoordinates ? patch.lat : existing.lat,
-      lng: patch.updateCoordinates ? patch.lng : existing.lng,
-      coordSource: patch.updateCoordinates
-          ? patch.coordSource
-          : existing.coordSource,
-      updatedBy: trimmedUid,
-      updatedAt: updatedAtUtc,
-    );
+    return updated;
   }
 
   /// Cancels an existing `PENDING` or `DELIVERING` order with a mandatory
@@ -454,6 +486,31 @@ class CreateOrderRepository {
       );
     }
 
+    final updatedAtUtc = _clock().toUtc();
+    final fields = <String, dynamic>{
+      'status': OrderStatus.cancelled.firestoreValue,
+      'cancelReason': trimmedReason,
+      'updatedBy': trimmedUid,
+      'updatedAt': Timestamp.fromDate(updatedAtUtc),
+    };
+
+    if (_usesDirectFirestoreMutation) {
+      return _runTransactionalOrderMutation(
+        orderId: trimmedId,
+        actionErrorMessage: 'Không thể hủy đơn hoa lúc này. Vui lòng thử lại.',
+        mutate: (existing) {
+          _assertOrderCanBeModified(existing, actionLabel: 'hủy');
+          final cancelled = existing.copyWith(
+            status: OrderStatus.cancelled,
+            cancelReason: trimmedReason,
+            updatedBy: trimmedUid,
+            updatedAt: updatedAtUtc,
+          );
+          return (cancelled, fields);
+        },
+      );
+    }
+
     final existing = await fetchOrderById(trimmedId);
     if (existing == null) {
       throw const CreateOrderException(
@@ -463,14 +520,6 @@ class CreateOrderRepository {
     }
 
     _assertOrderCanBeModified(existing, actionLabel: 'hủy');
-
-    final updatedAtUtc = _clock().toUtc();
-    final fields = <String, dynamic>{
-      'status': OrderStatus.cancelled.firestoreValue,
-      'cancelReason': trimmedReason,
-      'updatedBy': trimmedUid,
-      'updatedAt': Timestamp.fromDate(updatedAtUtc),
-    };
 
     try {
       await _applyOrderFieldsUpdate(existing.id, fields);
@@ -487,6 +536,45 @@ class CreateOrderRepository {
       updatedBy: trimmedUid,
       updatedAt: updatedAtUtc,
     );
+  }
+
+  bool get _usesDirectFirestoreMutation =>
+      _customFetchOrder == null && _customUpdateOrderFields == null;
+
+  /// Runs read + status guard + update inside a Firestore transaction so an
+  /// order that concurrently became `DELIVERED` can never be overwritten.
+  Future<Order> _runTransactionalOrderMutation({
+    required String orderId,
+    required String actionErrorMessage,
+    required (Order, Map<String, dynamic>) Function(Order existing) mutate,
+  }) async {
+    final firestore = _firestore ?? FirebaseFirestore.instance;
+    final docRef = firestore
+        .collection(FirestoreCollections.orders)
+        .doc(orderId);
+
+    try {
+      return await firestore.runTransaction<Order>((transaction) async {
+        final snap = await transaction.get(docRef);
+        if (!snap.exists || snap.data() == null) {
+          throw const CreateOrderException(
+            CreateOrderErrorCode.orderNotFound,
+            'Đơn hoa không tồn tại hoặc đã bị xóa.',
+          );
+        }
+        final existing = Order.fromFirestore(snap);
+        final (nextOrder, fields) = mutate(existing);
+        transaction.update(docRef, fields);
+        return nextOrder;
+      });
+    } on CreateOrderException {
+      rethrow;
+    } catch (_) {
+      throw CreateOrderException(
+        CreateOrderErrorCode.saveFailed,
+        actionErrorMessage,
+      );
+    }
   }
 
   void _assertOrderCanBeModified(
