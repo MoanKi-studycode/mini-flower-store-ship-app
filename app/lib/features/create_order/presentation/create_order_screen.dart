@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flower_ship_app/core/firebase/firebase_providers.dart';
 import 'package:flower_ship_app/core/geo_search/goong_places_service.dart';
 import 'package:flower_ship_app/core/models/firestore_parsing.dart';
+import 'package:flower_ship_app/core/models/order.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
 import 'package:flower_ship_app/core/zalo/zalo.dart';
+import 'package:flower_ship_app/features/create_order/data/create_order_repository.dart';
 import 'package:flower_ship_app/features/create_order/data/order_form_helpers.dart';
 import 'package:flower_ship_app/features/create_order/presentation/create_order_controller.dart';
 import 'package:flower_ship_app/features/create_order/presentation/widgets/order_mini_map.dart';
@@ -12,6 +15,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+
+const List<String> _kQuickCancelReasons = <String>[
+  'Khách báo hủy đơn',
+  'Sai địa chỉ / không liên lạc được',
+  'Khách đổi sang mẫu hoa khác',
+];
 
 /// Elder-friendly 15-second order creation (and edit shell) screen with
 /// Zalo Share auto-fill, combined `saved_places` + Goong Places search, and
@@ -49,6 +58,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   Timer? _searchDebounceTimer;
   String? _lastConsumedRouteShareText;
   int? _lastConsumedPendingShareId;
+  String? _loadedEditOrderId;
 
   @override
   void initState() {
@@ -57,14 +67,28 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
       if (!mounted) {
         return;
       }
-      _consumeIncomingZaloShares();
+      if (widget.isEditing) {
+        unawaited(_loadEditingOrder(widget.orderId!.trim()));
+      } else {
+        _consumeIncomingZaloShares();
+      }
     });
   }
 
   @override
   void didUpdateWidget(covariant CreateOrderScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialSharedText != oldWidget.initialSharedText &&
+    if (widget.isEditing && widget.orderId != oldWidget.orderId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        unawaited(_loadEditingOrder(widget.orderId!.trim()));
+      });
+      return;
+    }
+    if (!widget.isEditing &&
+        widget.initialSharedText != oldWidget.initialSharedText &&
         widget.initialSharedText != null &&
         widget.initialSharedText!.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -73,6 +97,50 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
         }
         _consumeIncomingZaloShares();
       });
+    }
+  }
+
+  Future<void> _loadEditingOrder(String orderId) async {
+    if (orderId.isEmpty || _loadedEditOrderId == orderId) {
+      return;
+    }
+    // In uninitialized smoke/router tests without a repo override, skip
+    // calling FirebaseFirestore.instance so the route shell renders cleanly.
+    final bootstrap = ref.read(firebaseBootstrapResultProvider);
+    final hasCustomRepo = _hasExplicitRepositoryOverride();
+    if (!bootstrap.initialized && !hasCustomRepo) {
+      return;
+    }
+
+    _loadedEditOrderId = orderId;
+    final loaded = await ref
+        .read(createOrderControllerProvider.notifier)
+        .loadOrderForEdit(orderId);
+    if (!mounted || loaded == null) {
+      return;
+    }
+    _hydrateControllersFromOrder(loaded);
+  }
+
+  bool _hasExplicitRepositoryOverride() {
+    try {
+      ref.read(createOrderRepositoryProvider);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _hydrateControllersFromOrder(Order order) {
+    _bannerController.text = order.bannerText ?? '';
+    _addressController.text = order.addressText;
+    _phoneController.text = order.recipientPhone ?? '';
+    _recipientNameController.text = order.recipientName ?? '';
+    _noteController.text = order.note ?? '';
+    if (order.paymentStatus == PaymentStatus.unpaid && order.codAmount > 0) {
+      _codController.text = formatVndDigits(order.codAmount);
+    } else {
+      _codController.clear();
     }
   }
 
@@ -243,6 +311,34 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
 
     _isLocalSubmitting = true;
     try {
+      if (widget.isEditing) {
+        final wasDelivering =
+            ref.read(createOrderControllerProvider).isEditingDeliveringOrder;
+        final updated = await ref
+            .read(createOrderControllerProvider.notifier)
+            .submitEditOrder(
+              addressText: _addressController.text,
+              bannerText: _bannerController.text,
+              recipientName: _recipientNameController.text,
+              recipientPhone: _phoneController.text,
+              rawCodAmount: _codController.text,
+              note: _noteController.text,
+            );
+        if (!mounted || updated == null) {
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              wasDelivering
+                  ? 'Đã lưu thay đổi và gửi cảnh báo đỏ tới shipper!'
+                  : 'Đã cập nhật đơn hoa thành công!',
+            ),
+          ),
+        );
+        return;
+      }
+
       final created = await ref
           .read(createOrderControllerProvider.notifier)
           .submitOrder(
@@ -278,6 +374,42 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
     }
   }
 
+  Future<void> _handleOpenCancelDialog() async {
+    final state = ref.read(createOrderControllerProvider);
+    final order = state.editingOrder;
+    if (order == null || !canModifyOrderStatus(order.status)) {
+      return;
+    }
+
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => _CancelOrderDialog(
+        isDelivering: order.status == OrderStatus.delivering,
+        assignedToName: order.assignedToName,
+      ),
+    );
+    if (!mounted || reason == null || reason.trim().isEmpty) {
+      return;
+    }
+
+    final cancelled = await ref
+        .read(createOrderControllerProvider.notifier)
+        .cancelEditingOrder(cancelReason: reason);
+    if (!mounted || cancelled == null) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          order.status == OrderStatus.delivering
+              ? 'Đã hủy đơn và bắn cảnh báo đỏ khẩn cấp tới shipper!'
+              : 'Đã hủy đơn hoa thành công.',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     // Handle warm-start Zalo shares arriving while this screen is already mounted.
@@ -298,6 +430,12 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
     final controller = ref.read(createOrderControllerProvider.notifier);
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
+    final editingOrder = state.editingOrder;
+    final isLockedTerminal =
+        widget.isEditing &&
+        editingOrder != null &&
+        !canModifyOrderStatus(editingOrder.status);
+    final inputsEnabled = !state.isBusy && !isLockedTerminal;
 
     return Scaffold(
       appBar: AppBar(
@@ -305,7 +443,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 72),
           child: Form(
             key: _formKey,
             child: Column(
@@ -316,6 +454,22 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                     icon: Icons.edit_note_rounded,
                     text: 'Đang chỉnh sửa đơn #${widget.orderId}',
                   ),
+                  const SizedBox(height: 12),
+                ],
+                if (state.isLoadingOrder) ...<Widget>[
+                  const _InlineProgressRow(
+                    label: 'Đang tải thông tin đơn hoa...',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (widget.isEditing && state.isEditingDeliveringOrder) ...<Widget>[
+                  _DeliveringUrgentAlertCallout(
+                    assignedToName: editingOrder?.assignedToName,
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (isLockedTerminal) ...<Widget>[
+                  _TerminalOrderBanner(order: editingOrder),
                   const SizedBox(height: 12),
                 ],
                 if (widget.initialSharedText != null &&
@@ -353,7 +507,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 const SizedBox(height: 10),
                 _FlowerTypeSelector(
                   selected: state.flowerType,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   onSelected: controller.selectFlowerType,
                 ),
                 const SizedBox(height: 20),
@@ -367,7 +521,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_banner_field'),
                   controller: _bannerController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   minLines: 2,
                   maxLines: 3,
                   textInputAction: TextInputAction.next,
@@ -406,7 +560,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 _DeliveryTimeSelector(
                   selectedMode: state.deliveryTimeMode,
                   customScheduledAt: state.customScheduledAt,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   onSelectMode: (mode) {
                     if (mode == DeliveryTimeMode.custom) {
                       _pickCustomDateTime(state.customScheduledAt);
@@ -426,7 +580,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 _PaymentSection(
                   paymentStatus: state.paymentStatus,
                   codController: _codController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   onSelectStatus: (status) {
                     controller.selectPaymentStatus(status);
                     if (status == PaymentStatus.paidTransfer) {
@@ -447,7 +601,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_place_search_field'),
                   controller: _placeSearchController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   textInputAction: TextInputAction.search,
                   style: textTheme.bodyLarge,
                   decoration: InputDecoration(
@@ -504,7 +658,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_address_field'),
                   controller: _addressController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   minLines: 2,
                   maxLines: 3,
                   textInputAction: TextInputAction.next,
@@ -526,7 +680,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 OrderMiniMap(
                   selectedLocation: state.selectedLatLng,
                   coordSource: state.coordSource,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   onManualPin: controller.setManualPin,
                   onClearPin: controller.clearLocation,
                 ),
@@ -534,7 +688,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_phone_field'),
                   controller: _phoneController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   keyboardType: TextInputType.phone,
                   textInputAction: TextInputAction.next,
                   style: textTheme.bodyLarge,
@@ -548,7 +702,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_recipient_field'),
                   controller: _recipientNameController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   textInputAction: TextInputAction.next,
                   style: textTheme.bodyLarge,
                   decoration: const InputDecoration(
@@ -561,7 +715,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 TextFormField(
                   key: const Key('create_order_note_field'),
                   controller: _noteController,
-                  enabled: !state.isSubmitting,
+                  enabled: inputsEnabled,
                   minLines: 2,
                   maxLines: 3,
                   textInputAction: TextInputAction.done,
@@ -577,9 +731,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 // Primary Save Button (>= 52dp)
                 FilledButton.icon(
                   key: const Key('create_order_submit_button'),
-                  onPressed: (state.isSubmitting ||
-                          state.isCompressingPhoto ||
-                          state.isParsingZalo)
+                  onPressed: (!inputsEnabled || state.isParsingZalo)
                       ? null
                       : _handleSubmit,
                   icon: state.isSubmitting
@@ -595,14 +747,243 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                   label: Text(
                     state.isSubmitting
                         ? 'Đang lưu đơn hoa...'
-                        : 'Tạo đơn & báo người nhà',
+                        : (widget.isEditing
+                              ? (state.isEditingDeliveringOrder
+                                    ? 'Lưu thay đổi & gửi cảnh báo đỏ'
+                                    : 'Lưu thay đổi đơn')
+                              : 'Tạo đơn & báo người nhà'),
                   ),
                 ),
+                if (widget.isEditing &&
+                    state.canModifyEditingOrder) ...<Widget>[
+                  const SizedBox(height: 14),
+                  OutlinedButton.icon(
+                    key: const Key('edit_order_cancel_button'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: FlowerTypeColors.urgentAlert.background,
+                      side: BorderSide(
+                        color: FlowerTypeColors.urgentAlert.background,
+                        width: 1.8,
+                      ),
+                    ),
+                    onPressed: state.isBusy ? null : _handleOpenCancelDialog,
+                    icon: state.isCancelling
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          )
+                        : const Icon(Icons.cancel_outlined),
+                    label: Text(
+                      state.isCancelling
+                          ? 'Đang hủy đơn...'
+                          : (state.isEditingDeliveringOrder
+                                ? 'Hủy đơn khẩn (báo đỏ shipper)'
+                                : 'Hủy đơn hoa'),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _DeliveringUrgentAlertCallout extends StatelessWidget {
+  const _DeliveringUrgentAlertCallout({this.assignedToName});
+
+  final String? assignedToName;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    const alert = FlowerTypeColors.urgentAlert;
+    final shipperLabel = (assignedToName ?? '').trim().isNotEmpty
+        ? assignedToName!.trim()
+        : 'người nhà';
+
+    return Container(
+      key: const Key('edit_order_delivering_warning'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: alert.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: alert.border, width: 1.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            Icons.notifications_active_rounded,
+            color: alert.foreground,
+            size: 28,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Đơn đang được $shipperLabel giao! Sửa băng chữ/địa chỉ/giờ giao hoặc hủy đơn sẽ bắn CẢNH BÁO ĐỎ khẩn cấp ngay tới máy shipper.',
+              style: textTheme.bodyMedium?.copyWith(
+                color: alert.foreground,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TerminalOrderBanner extends StatelessWidget {
+  const _TerminalOrderBanner({required this.order});
+
+  final Order order;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final statusColors = FlowerTypeColors.forStatus(order.status);
+    final message = order.status == OrderStatus.delivered
+        ? 'Đơn hoa đã giao xong nên đã khóa chỉnh sửa và hủy đơn.'
+        : 'Đơn hoa đã bị hủy${(order.cancelReason ?? '').isNotEmpty ? ' — Lý do: ${order.cancelReason}' : ''}. Không thể chỉnh sửa thêm.';
+
+    return Container(
+      key: const Key('edit_order_terminal_banner'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: statusColors.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: statusColors.border, width: 1.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            Icons.lock_outline_rounded,
+            color: statusColors.foreground,
+            size: 26,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: textTheme.bodyMedium?.copyWith(
+                color: statusColors.foreground,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CancelOrderDialog extends StatefulWidget {
+  const _CancelOrderDialog({
+    required this.isDelivering,
+    this.assignedToName,
+  });
+
+  final bool isDelivering;
+  final String? assignedToName;
+
+  @override
+  State<_CancelOrderDialog> createState() => _CancelOrderDialogState();
+}
+
+class _CancelOrderDialogState extends State<_CancelOrderDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _reasonController = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  void _confirm() {
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
+    Navigator.of(context).pop(_reasonController.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return AlertDialog(
+      title: const Text('Xác nhận hủy đơn hoa'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (widget.isDelivering) ...<Widget>[
+                Text(
+                  'CẢNH BÁO: Đơn này đang được ${widget.assignedToName ?? 'shipper'} đi giao. Hủy đơn sẽ nổ chuông cảnh báo đỏ ngay lập tức!',
+                  style: textTheme.bodyMedium?.copyWith(
+                    color: FlowerTypeColors.urgentAlert.background,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: _kQuickCancelReasons.map((preset) {
+                  return ActionChip(
+                    onPressed: () {
+                      _reasonController.text = preset;
+                    },
+                    label: Text(preset),
+                  );
+                }).toList(growable: false),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('cancel_order_reason_field'),
+                controller: _reasonController,
+                minLines: 2,
+                maxLines: 3,
+                autofocus: true,
+                style: textTheme.bodyLarge,
+                decoration: const InputDecoration(
+                  labelText: 'Lý do hủy đơn *',
+                  hintText: 'Nhập lý do hủy để báo cho shipper...',
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().isEmpty) {
+                    return 'Vui lòng nhập lý do hủy đơn hoa.';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Quay lại'),
+        ),
+        FilledButton(
+          key: const Key('cancel_order_confirm_button'),
+          style: FilledButton.styleFrom(
+            backgroundColor: FlowerTypeColors.urgentAlert.background,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _confirm,
+          child: const Text('Xác nhận hủy đơn'),
+        ),
+      ],
     );
   }
 }

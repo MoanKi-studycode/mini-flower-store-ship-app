@@ -108,6 +108,7 @@ class CreateOrderState {
     this.flowerType = FlowerType.bouquet,
     this.deliveryTimeMode = DeliveryTimeMode.in15m,
     this.customScheduledAt,
+    this.hasModifiedDeliveryTime = false,
     this.paymentStatus = PaymentStatus.unpaid,
     this.photoBytes,
     this.photoSizeBytes,
@@ -121,14 +122,20 @@ class CreateOrderState {
     this.isResolvingPlaceDetail = false,
     this.placeSuggestions = const <PlaceSuggestion>[],
     this.placeSearchWarning,
+    this.editingOrder,
+    this.isLoadingOrder = false,
+    this.isCancelling = false,
     this.isSubmitting = false,
     this.errorMessage,
     this.lastCreatedOrder,
+    this.lastUpdatedOrder,
+    this.lastCancelledOrder,
   });
 
   final FlowerType flowerType;
   final DeliveryTimeMode deliveryTimeMode;
   final DateTime? customScheduledAt;
+  final bool hasModifiedDeliveryTime;
   final PaymentStatus paymentStatus;
 
   /// Compressed WebP photo bytes (`<= 250KB`) ready for preview and upload.
@@ -152,13 +159,31 @@ class CreateOrderState {
   final List<PlaceSuggestion> placeSuggestions;
   final String? placeSearchWarning;
 
+  /// Loaded order when operating in Edit / Cancel mode.
+  final Order? editingOrder;
+  final bool isLoadingOrder;
+  final bool isCancelling;
+
   final bool isSubmitting;
   final String? errorMessage;
   final Order? lastCreatedOrder;
+  final Order? lastUpdatedOrder;
+  final Order? lastCancelledOrder;
 
   bool get hasPhoto => photoBytes != null && photoBytes!.isNotEmpty;
 
   bool get hasLocation => lat != null && lng != null;
+
+  bool get isEditingMode => editingOrder != null;
+
+  bool get isEditingDeliveringOrder =>
+      editingOrder?.status == OrderStatus.delivering;
+
+  bool get canModifyEditingOrder =>
+      editingOrder != null && canModifyOrderStatus(editingOrder!.status);
+
+  bool get isBusy =>
+      isSubmitting || isCancelling || isLoadingOrder || isCompressingPhoto;
 
   LatLng? get selectedLatLng =>
       (lat != null && lng != null) ? LatLng(lat!, lng!) : null;
@@ -168,6 +193,7 @@ class CreateOrderState {
     DeliveryTimeMode? deliveryTimeMode,
     DateTime? customScheduledAt,
     bool clearCustomScheduledAt = false,
+    bool? hasModifiedDeliveryTime,
     PaymentStatus? paymentStatus,
     Uint8List? photoBytes,
     int? photoSizeBytes,
@@ -185,11 +211,19 @@ class CreateOrderState {
     List<PlaceSuggestion>? placeSuggestions,
     String? placeSearchWarning,
     bool clearPlaceSearchWarning = false,
+    Order? editingOrder,
+    bool clearEditingOrder = false,
+    bool? isLoadingOrder,
+    bool? isCancelling,
     bool? isSubmitting,
     String? errorMessage,
     bool clearError = false,
     Order? lastCreatedOrder,
     bool clearLastCreatedOrder = false,
+    Order? lastUpdatedOrder,
+    bool clearLastUpdatedOrder = false,
+    Order? lastCancelledOrder,
+    bool clearLastCancelledOrder = false,
   }) {
     return CreateOrderState(
       flowerType: flowerType ?? this.flowerType,
@@ -197,6 +231,8 @@ class CreateOrderState {
       customScheduledAt: clearCustomScheduledAt
           ? null
           : (customScheduledAt ?? this.customScheduledAt),
+      hasModifiedDeliveryTime:
+          hasModifiedDeliveryTime ?? this.hasModifiedDeliveryTime,
       paymentStatus: paymentStatus ?? this.paymentStatus,
       photoBytes: clearPhoto ? null : (photoBytes ?? this.photoBytes),
       photoSizeBytes: clearPhoto
@@ -217,11 +253,22 @@ class CreateOrderState {
       placeSearchWarning: clearPlaceSearchWarning
           ? null
           : (placeSearchWarning ?? this.placeSearchWarning),
+      editingOrder: clearEditingOrder
+          ? null
+          : (editingOrder ?? this.editingOrder),
+      isLoadingOrder: isLoadingOrder ?? this.isLoadingOrder,
+      isCancelling: isCancelling ?? this.isCancelling,
       isSubmitting: isSubmitting ?? this.isSubmitting,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       lastCreatedOrder: clearLastCreatedOrder
           ? null
           : (lastCreatedOrder ?? this.lastCreatedOrder),
+      lastUpdatedOrder: clearLastUpdatedOrder
+          ? null
+          : (lastUpdatedOrder ?? this.lastUpdatedOrder),
+      lastCancelledOrder: clearLastCancelledOrder
+          ? null
+          : (lastCancelledOrder ?? this.lastCancelledOrder),
     );
   }
 }
@@ -253,7 +300,7 @@ class CreateOrderController extends Notifier<CreateOrderState> {
     DeliveryTimeMode mode, {
     DateTime? customScheduledAt,
   }) {
-    if (state.isSubmitting) {
+    if (state.isSubmitting || state.isCancelling) {
       return;
     }
     state = state.copyWith(
@@ -262,6 +309,7 @@ class CreateOrderController extends Notifier<CreateOrderState> {
           ? (customScheduledAt ?? state.customScheduledAt)
           : null,
       clearCustomScheduledAt: mode != DeliveryTimeMode.custom,
+      hasModifiedDeliveryTime: true,
       clearError: true,
     );
   }
@@ -648,6 +696,253 @@ class CreateOrderController extends Notifier<CreateOrderState> {
       state = state.copyWith(
         isSubmitting: false,
         errorMessage: 'Không thể tạo đơn hoa lúc này. Vui lòng thử lại.',
+      );
+      return null;
+    } finally {
+      _submitInFlight = false;
+    }
+  }
+
+  /// Loads an existing order into Edit / Cancel mode.
+  Future<Order?> loadOrderForEdit(String orderId) async {
+    final trimmedId = orderId.trim();
+    if (trimmedId.isEmpty) {
+      return null;
+    }
+
+    state = state.copyWith(
+      isLoadingOrder: true,
+      clearError: true,
+      clearLastUpdatedOrder: true,
+      clearLastCancelledOrder: true,
+    );
+
+    try {
+      final repo = ref.read(createOrderRepositoryProvider);
+      final order = await repo.fetchOrderById(trimmedId);
+      if (order == null) {
+        state = state.copyWith(
+          isLoadingOrder: false,
+          clearEditingOrder: true,
+          errorMessage: 'Không tìm thấy đơn hoa #$trimmedId.',
+        );
+        return null;
+      }
+
+      state = CreateOrderState(
+        editingOrder: order,
+        flowerType: order.flowerType,
+        deliveryTimeMode: order.deliveryTimeMode,
+        customScheduledAt: order.deliveryTimeMode == DeliveryTimeMode.custom
+            ? order.scheduledAt.toLocal()
+            : null,
+        hasModifiedDeliveryTime: false,
+        paymentStatus: order.paymentStatus,
+        lat: order.lat,
+        lng: order.lng,
+        coordSource: order.coordSource,
+      );
+      return order;
+    } catch (_) {
+      state = state.copyWith(
+        isLoadingOrder: false,
+        errorMessage: 'Không thể tải thông tin đơn hoa #$trimmedId.',
+      );
+      return null;
+    }
+  }
+
+  /// Updates an existing `PENDING` or `DELIVERING` order (`bannerText`,
+  /// `addressText`, `scheduledAt`, `note`, plus optional form fields).
+  ///
+  /// Stamps `updatedBy` and `updatedAt` so Cloud Function
+  /// `notifyOrderChangedWhileDelivering` sends a red alert when `DELIVERING`.
+  Future<Order?> submitEditOrder({
+    required String addressText,
+    String? bannerText,
+    String? recipientName,
+    String? recipientPhone,
+    String? rawCodAmount,
+    String? note,
+    DateTime? nowOverride,
+  }) async {
+    if (_submitInFlight || state.isBusy) {
+      return null;
+    }
+
+    final existing = state.editingOrder;
+    if (existing == null) {
+      state = state.copyWith(
+        errorMessage: 'Không tìm thấy thông tin đơn hoa cần sửa.',
+      );
+      return null;
+    }
+
+    if (existing.status == OrderStatus.delivered) {
+      state = state.copyWith(
+        errorMessage: 'Đơn hoa đã giao xong, không thể sửa thông tin.',
+      );
+      return null;
+    }
+    if (existing.status == OrderStatus.cancelled) {
+      state = state.copyWith(
+        errorMessage: 'Đơn hoa đã bị hủy, không thể sửa thông tin.',
+      );
+      return null;
+    }
+
+    final trimmedAddress = addressText.trim();
+    if (trimmedAddress.isEmpty) {
+      state = state.copyWith(errorMessage: 'Vui lòng nhập địa chỉ giao hoa.');
+      return null;
+    }
+
+    var codAmount = 0;
+    if (state.paymentStatus == PaymentStatus.unpaid) {
+      final rawCod = (rawCodAmount ?? '').trim();
+      final parsedCod = parseVndInput(rawCod);
+      if (parsedCod == null || parsedCod <= 0) {
+        state = state.copyWith(
+          errorMessage:
+              'Số tiền thu hộ phải lớn hơn 0đ (tối đa 500.000.000đ), hoặc chọn "Đã CK".',
+        );
+        return null;
+      }
+      codAmount = parsedCod;
+    }
+
+    final author = ref.read(currentOrderAuthorProvider);
+    if (author == null || author.uid.trim().isEmpty) {
+      state = state.copyWith(
+        errorMessage: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      );
+      return null;
+    }
+
+    _submitInFlight = true;
+    state = state.copyWith(
+      isSubmitting: true,
+      clearError: true,
+      clearLastUpdatedOrder: true,
+    );
+
+    try {
+      final scheduledAt = state.hasModifiedDeliveryTime
+          ? resolveScheduledAt(
+              mode: state.deliveryTimeMode,
+              now: nowOverride ?? DateTime.now(),
+              customScheduledAt: state.customScheduledAt,
+            )
+          : existing.scheduledAt;
+
+      final repo = ref.read(createOrderRepositoryProvider);
+      final updated = await repo.updateOrder(
+        patch: EditOrderPatch(
+          orderId: existing.id,
+          bannerText: bannerText,
+          addressText: trimmedAddress,
+          scheduledAt: scheduledAt,
+          deliveryTimeMode: state.deliveryTimeMode,
+          note: note,
+          flowerType: state.flowerType,
+          recipientName: recipientName,
+          recipientPhone: recipientPhone,
+          paymentStatus: state.paymentStatus,
+          codAmount: codAmount,
+          lat: state.lat,
+          lng: state.lng,
+          coordSource: state.coordSource,
+          updateCoordinates: true,
+        ),
+        updatedByUid: author.uid,
+      );
+
+      state = state.copyWith(
+        editingOrder: updated,
+        hasModifiedDeliveryTime: false,
+        isSubmitting: false,
+        lastUpdatedOrder: updated,
+        clearError: true,
+      );
+      return updated;
+    } on CreateOrderException catch (error) {
+      state = state.copyWith(
+        isSubmitting: false,
+        errorMessage: error.message,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isSubmitting: false,
+        errorMessage: 'Không thể lưu thay đổi đơn hoa. Vui lòng thử lại.',
+      );
+      return null;
+    } finally {
+      _submitInFlight = false;
+    }
+  }
+
+  /// Cancels the currently loaded `PENDING` or `DELIVERING` order with a
+  /// mandatory [cancelReason].
+  Future<Order?> cancelEditingOrder({required String cancelReason}) async {
+    if (_submitInFlight || state.isBusy) {
+      return null;
+    }
+
+    final existing = state.editingOrder;
+    if (existing == null) {
+      state = state.copyWith(
+        errorMessage: 'Không tìm thấy đơn hoa cần hủy.',
+      );
+      return null;
+    }
+
+    final trimmedReason = cancelReason.trim();
+    if (trimmedReason.isEmpty) {
+      state = state.copyWith(errorMessage: 'Vui lòng nhập lý do hủy đơn hoa.');
+      return null;
+    }
+
+    final author = ref.read(currentOrderAuthorProvider);
+    if (author == null || author.uid.trim().isEmpty) {
+      state = state.copyWith(
+        errorMessage: 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.',
+      );
+      return null;
+    }
+
+    _submitInFlight = true;
+    state = state.copyWith(
+      isCancelling: true,
+      clearError: true,
+      clearLastCancelledOrder: true,
+    );
+
+    try {
+      final repo = ref.read(createOrderRepositoryProvider);
+      final cancelled = await repo.cancelOrder(
+        orderId: existing.id,
+        cancelReason: trimmedReason,
+        updatedByUid: author.uid,
+      );
+
+      state = state.copyWith(
+        editingOrder: cancelled,
+        isCancelling: false,
+        lastCancelledOrder: cancelled,
+        clearError: true,
+      );
+      return cancelled;
+    } on CreateOrderException catch (error) {
+      state = state.copyWith(
+        isCancelling: false,
+        errorMessage: error.message,
+      );
+      return null;
+    } catch (_) {
+      state = state.copyWith(
+        isCancelling: false,
+        errorMessage: 'Không thể hủy đơn hoa lúc này. Vui lòng thử lại.',
       );
       return null;
     } finally {
