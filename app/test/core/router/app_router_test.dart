@@ -200,7 +200,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Tạo đơn hoa'), findsOneWidget);
-        expect(find.textContaining('0905123456 23 Trần Phú'), findsOneWidget);
+        expect(
+          find.text('Tin nhắn Zalo: 0905123456 23 Trần Phú'),
+          findsOneWidget,
+        );
 
         // Unknown route shows elder-friendly error screen with recovery button
         router.go('/unknown-screen');
@@ -247,7 +250,7 @@ void main() {
         authNotifier.value = AuthStatus.authenticated;
         await tester.pumpAndSettle();
         expect(find.text('Tạo đơn hoa'), findsOneWidget);
-        expect(find.textContaining('0905999888'), findsOneWidget);
+        expect(find.text('Tin nhắn Zalo: 0905999888'), findsOneWidget);
 
         // Blank editOrder id redirects safely back to OrderList.
         router.go('/orders/edit/%20%20');
