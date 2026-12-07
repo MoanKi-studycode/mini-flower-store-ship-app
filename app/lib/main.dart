@@ -51,8 +51,11 @@ class _FlowerShipAppState extends ConsumerState<FlowerShipApp> {
       return;
     }
 
+    // Route to CreateOrder cleanly (passing `/orders/create` avoids bloating
+    // `/login?from=...` with long Zalo text when unauthenticated; the full
+    // payload is held safely in `pendingZaloShareProvider`).
     final router = ref.read(appRouterProvider);
-    router.go(AppRoutes.createOrderWithSharedText(payload.rawText));
+    router.go(AppRoutes.createOrder);
   }
 
   @override

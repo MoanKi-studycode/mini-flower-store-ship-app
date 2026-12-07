@@ -100,8 +100,7 @@ String? sanitizePostLoginRedirect(String? rawTarget) {
   final trimmed = rawTarget.trim();
   if (trimmed.isEmpty ||
       !trimmed.startsWith('/') ||
-      trimmed.startsWith('//') ||
-      trimmed.contains('://')) {
+      trimmed.startsWith('//')) {
     return null;
   }
 
@@ -109,7 +108,10 @@ String? sanitizePostLoginRedirect(String? rawTarget) {
   if (parsed == null || parsed.hasScheme || parsed.hasAuthority) {
     return null;
   }
-  if (parsed.path == AppRoutes.login ||
+  // Reject scheme injection in the path segment itself while allowing
+  // legitimate URLs inside query parameters (e.g. `?sharedText=https://...`).
+  if (parsed.path.contains('://') ||
+      parsed.path == AppRoutes.login ||
       parsed.path == AppRoutes.root ||
       parsed.path.isEmpty) {
     return null;

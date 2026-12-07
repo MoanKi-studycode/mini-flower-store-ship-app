@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flower_ship_app/core/theme/theme.dart';
+import 'package:flower_ship_app/core/zalo/zalo.dart';
 import 'package:flower_ship_app/features/auth/data/phone_auth_mapper.dart';
 import 'package:flower_ship_app/features/auth/presentation/auth_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -50,6 +51,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final textTheme = theme.textTheme;
     final colorScheme = theme.colorScheme;
     final loginState = ref.watch(loginControllerProvider);
+    final hasPendingZaloShare = ref.watch(
+      pendingZaloShareProvider.select((payload) => payload != null),
+    );
 
     return Scaffold(
       appBar: AppBar(title: const Text('Đăng nhập')),
@@ -82,6 +86,40 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 24),
+                    if (hasPendingZaloShare) ...<Widget>[
+                      Container(
+                        key: const Key('login_pending_zalo_banner'),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE8F5E9),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: colorScheme.primary,
+                            width: 1.4,
+                          ),
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.share_location_rounded,
+                              color: colorScheme.primary,
+                              size: 26,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Đã nhận tin nhắn từ Zalo — vui lòng đăng nhập để tự động điền đơn hoa.',
+                                style: textTheme.bodyMedium?.copyWith(
+                                  color: colorScheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                     if (loginState.errorMessage != null) ...<Widget>[
                       _AuthErrorBanner(message: loginState.errorMessage!),
                       const SizedBox(height: 16),

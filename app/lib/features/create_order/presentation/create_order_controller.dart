@@ -302,8 +302,11 @@ class CreateOrderController extends Notifier<CreateOrderState> {
           clearZaloWarning: result.warningMessage == null,
         );
       } else {
+        // Clear any stale pin from a previous order/share so an invalid or
+        // non-allowlist link can never inherit an old delivery location.
         state = state.copyWith(
           isParsingZalo: false,
+          clearLocation: true,
           zaloWarningMessage: result.warningMessage ??
               'Không trích xuất được tọa độ từ tin nhắn Zalo. Bạn có thể tìm địa chỉ hoặc chấm ghim tay trên bản đồ.',
         );
@@ -312,6 +315,7 @@ class CreateOrderController extends Notifier<CreateOrderState> {
     } catch (_) {
       state = state.copyWith(
         isParsingZalo: false,
+        clearLocation: true,
         zaloWarningMessage:
             'Không thể đọc link từ tin nhắn Zalo. Vui lòng tìm địa chỉ hoặc chấm ghim tay trên bản đồ.',
       );

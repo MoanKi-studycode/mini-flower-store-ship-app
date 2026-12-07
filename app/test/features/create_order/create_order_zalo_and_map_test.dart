@@ -383,5 +383,137 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'preserves Zalo share when unauthenticated, shows banner on LoginScreen, and auto-fills after login',
+      (tester) async {
+        final shareStream =
+            StreamController<List<SharedMediaFile>>.broadcast();
+        addTearDown(shareStream.close);
+
+        ReceiveSharingIntent.setMockValues(
+          initialMedia: <SharedMediaFile>[
+            SharedMediaFile(
+              path: '0905222333 12 Nguyễn Trãi https://maps.app.goo.gl/unauth',
+              type: SharedMediaType.text,
+              mimeType: 'text/plain',
+            ),
+          ],
+          mediaStream: shareStream.stream,
+        );
+
+        when(() => mockZaloParser.parse(any())).thenAnswer(
+          (_) async => const ZaloParseResult(
+            rawText:
+                '0905222333 12 Nguyễn Trãi https://maps.app.goo.gl/unauth',
+            phone: '0905222333',
+            location: LatLng(12.241, 109.188),
+            cleanedNote: '12 Nguyễn Trãi',
+          ),
+        );
+
+        final authTestProvider = NotifierProvider<_TestAuthNotifier, AuthStatus>(
+          () => _TestAuthNotifier(AuthStatus.unauthenticated),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            appEnvProvider.overrideWithValue(
+              const AppEnv.forTesting(goongApiKey: ''),
+            ),
+            authStatusProvider.overrideWith((ref) => ref.watch(authTestProvider)),
+            zaloParserProvider.overrideWithValue(mockZaloParser),
+            goongPlacesServiceProvider.overrideWithValue(mockGoongPlaces),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const FlowerShipApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // While unauthenticated: stays on LoginScreen and shows Zalo share banner.
+        expect(find.text('Đăng nhập'), findsOneWidget);
+        expect(
+          find.byKey(const Key('login_pending_zalo_banner')),
+          findsOneWidget,
+        );
+
+        // User signs in -> lands directly on CreateOrderScreen with auto-filled fields.
+        container.read(authTestProvider.notifier).set(AuthStatus.authenticated);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Tạo đơn hoa'), findsOneWidget);
+        expect(find.text('Ghim từ link Zalo'), findsOneWidget);
+        expect(
+          tester
+              .widget<TextFormField>(
+                find.byKey(const Key('create_order_phone_field')),
+              )
+              .controller
+              ?.text,
+          '0905222333',
+        );
+      },
+    );
+
+    test(
+      'clears stale coordinates when a subsequent Zalo share has a disallowed link',
+      () async {
+        when(() => mockZaloParser.parse('good')).thenAnswer(
+          (_) async => const ZaloParseResult(
+            rawText: 'good',
+            phone: '0905111222',
+            location: LatLng(12.2388, 109.1967),
+            cleanedNote: '23 Trần Phú',
+          ),
+        );
+        when(() => mockZaloParser.parse('bad')).thenAnswer(
+          (_) async => const ZaloParseResult(
+            rawText: 'bad',
+            phone: '0905999888',
+            location: null,
+            cleanedNote: '99 Lê Lợi',
+            linkErrorCode: UrlAllowlistErrorCode.disallowedHost,
+            warningMessage: 'Liên kết ngoài allowlist đã bị chặn.',
+          ),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            zaloParserProvider.overrideWithValue(mockZaloParser),
+            goongPlacesServiceProvider.overrideWithValue(mockGoongPlaces),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final controller = container.read(
+          createOrderControllerProvider.notifier,
+        );
+        await controller.applyZaloSharedText('good');
+        expect(container.read(createOrderControllerProvider).hasLocation, isTrue);
+
+        await controller.applyZaloSharedText('bad');
+        final state = container.read(createOrderControllerProvider);
+        expect(state.hasLocation, isFalse);
+        expect(state.coordSource, isNull);
+        expect(state.zaloWarningMessage, contains('allowlist'));
+      },
+    );
   });
+}
+
+class _TestAuthNotifier extends Notifier<AuthStatus> {
+  _TestAuthNotifier(this._initial);
+
+  final AuthStatus _initial;
+
+  @override
+  AuthStatus build() => _initial;
+
+  void set(AuthStatus status) => state = status;
 }

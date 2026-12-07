@@ -90,6 +90,9 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   }
 
   void _consumeIncomingZaloShares() {
+    if (widget.isEditing) {
+      return;
+    }
     final pending = ref.read(pendingZaloShareProvider);
     if (pending != null && pending.id != _lastConsumedPendingShareId) {
       _lastConsumedPendingShareId = pending.id;
@@ -278,7 +281,11 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   @override
   Widget build(BuildContext context) {
     // Handle warm-start Zalo shares arriving while this screen is already mounted.
+    // Never steal a new Zalo share while editing an existing order.
     ref.listen<SharedZaloPayload?>(pendingZaloShareProvider, (previous, next) {
+      if (widget.isEditing) {
+        return;
+      }
       if (next != null && next.id != _lastConsumedPendingShareId) {
         _lastConsumedPendingShareId = next.id;
         _lastConsumedRouteShareText = next.rawText;

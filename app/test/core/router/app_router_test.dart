@@ -46,6 +46,12 @@ void main() {
 
     test('restores sanitized post-login target and blocks open redirects', () {
       expect(
+        sanitizePostLoginRedirect(
+          '/orders/create?sharedText=https://maps.app.goo.gl/abc',
+        ),
+        '/orders/create?sharedText=https://maps.app.goo.gl/abc',
+      );
+      expect(
         resolveAppRedirect(
           authStatus: AuthStatus.authenticated,
           uri: Uri(
