@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flower_ship_app/core/firebase/firebase.dart';
 import 'package:flower_ship_app/core/router/router.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
+import 'package:flower_ship_app/core/zalo/zalo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,11 +20,46 @@ Future<void> main() async {
   );
 }
 
-class FlowerShipApp extends ConsumerWidget {
+class FlowerShipApp extends ConsumerStatefulWidget {
   const FlowerShipApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FlowerShipApp> createState() => _FlowerShipAppState();
+}
+
+class _FlowerShipAppState extends ConsumerState<FlowerShipApp> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      final shareService = ref.read(zaloShareIntentServiceProvider);
+      unawaited(shareService.start(onSharedText: _handleIncomingZaloShare));
+    });
+  }
+
+  void _handleIncomingZaloShare(String rawText) {
+    if (!mounted) {
+      return;
+    }
+    final payload = ref
+        .read(pendingZaloShareProvider.notifier)
+        .enqueueSharedText(rawText);
+    if (payload == null) {
+      return;
+    }
+
+    // Route to CreateOrder cleanly (passing `/orders/create` avoids bloating
+    // `/login?from=...` with long Zalo text when unauthenticated; the full
+    // payload is held safely in `pendingZaloShareProvider`).
+    final router = ref.read(appRouterProvider);
+    router.go(AppRoutes.createOrder);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
     return MaterialApp.router(
       title: 'Giao Hoa Gia Đình',

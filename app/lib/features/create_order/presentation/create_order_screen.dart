@@ -1,14 +1,21 @@
+import 'dart:async';
+
+import 'package:flower_ship_app/core/geo_search/goong_places_service.dart';
 import 'package:flower_ship_app/core/models/firestore_parsing.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
+import 'package:flower_ship_app/core/zalo/zalo.dart';
 import 'package:flower_ship_app/features/create_order/data/order_form_helpers.dart';
 import 'package:flower_ship_app/features/create_order/presentation/create_order_controller.dart';
+import 'package:flower_ship_app/features/create_order/presentation/widgets/order_mini_map.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Elder-friendly 15-second order creation (and edit shell) screen.
+/// Elder-friendly 15-second order creation (and edit shell) screen with
+/// Zalo Share auto-fill, combined `saved_places` + Goong Places search, and
+/// interactive mini Goong Map for checking or dropping manual pins.
 class CreateOrderScreen extends ConsumerStatefulWidget {
   const CreateOrderScreen({
     super.key,
@@ -32,21 +39,149 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   final _formKey = GlobalKey<FormState>();
   final _bannerController = TextEditingController();
   final _codController = TextEditingController();
+  final _placeSearchController = TextEditingController();
   final _addressController = TextEditingController();
   final _phoneController = TextEditingController();
   final _recipientNameController = TextEditingController();
   final _noteController = TextEditingController();
+
   bool _isLocalSubmitting = false;
+  Timer? _searchDebounceTimer;
+  String? _lastConsumedRouteShareText;
+  int? _lastConsumedPendingShareId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _consumeIncomingZaloShares();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant CreateOrderScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialSharedText != oldWidget.initialSharedText &&
+        widget.initialSharedText != null &&
+        widget.initialSharedText!.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        _consumeIncomingZaloShares();
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _searchDebounceTimer?.cancel();
     _bannerController.dispose();
     _codController.dispose();
+    _placeSearchController.dispose();
     _addressController.dispose();
     _phoneController.dispose();
     _recipientNameController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  void _consumeIncomingZaloShares() {
+    if (widget.isEditing) {
+      return;
+    }
+    final pending = ref.read(pendingZaloShareProvider);
+    if (pending != null && pending.id != _lastConsumedPendingShareId) {
+      _lastConsumedPendingShareId = pending.id;
+      _lastConsumedRouteShareText = pending.rawText;
+      ref.read(pendingZaloShareProvider.notifier).consume(pending.id);
+      unawaited(_parseAndFillZaloText(pending.rawText));
+      return;
+    }
+
+    final routeShared = widget.initialSharedText?.trim();
+    if (routeShared != null &&
+        routeShared.isNotEmpty &&
+        routeShared != _lastConsumedRouteShareText) {
+      _lastConsumedRouteShareText = routeShared;
+      unawaited(_parseAndFillZaloText(routeShared));
+    }
+  }
+
+  Future<void> _parseAndFillZaloText(String rawText) async {
+    final result = await ref
+        .read(createOrderControllerProvider.notifier)
+        .applyZaloSharedText(rawText);
+    if (!mounted || result == null) {
+      return;
+    }
+
+    final extractedPhone = result.phone?.trim();
+    if (extractedPhone != null && extractedPhone.isNotEmpty) {
+      _phoneController.text = extractedPhone;
+    }
+
+    final cleanedNote = result.cleanedNote.trim();
+    final isPhoneOnlyText =
+        extractedPhone != null &&
+        cleanedNote.replaceAll(RegExp(r'\D'), '') ==
+            extractedPhone.replaceAll(RegExp(r'\D'), '');
+    if (cleanedNote.isNotEmpty && !isPhoneOnlyText) {
+      if (_addressController.text.trim().isEmpty) {
+        _addressController.text = cleanedNote;
+      } else if (_noteController.text.trim().isEmpty) {
+        _noteController.text = cleanedNote;
+      }
+    }
+  }
+
+  void _onSearchQueryChanged(String value) {
+    _searchDebounceTimer?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      ref.read(createOrderControllerProvider.notifier).clearPlaceSuggestions();
+      return;
+    }
+    _searchDebounceTimer = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) {
+        return;
+      }
+      unawaited(
+        ref.read(createOrderControllerProvider.notifier).searchPlaces(trimmed),
+      );
+    });
+  }
+
+  Future<void> _handleSelectSuggestion(PlaceSuggestion suggestion) async {
+    FocusScope.of(context).unfocus();
+    final outcome = await ref
+        .read(createOrderControllerProvider.notifier)
+        .selectPlaceSuggestion(suggestion);
+    if (!mounted || outcome == null) {
+      return;
+    }
+
+    _addressController.text = outcome.addressText;
+    _placeSearchController.clear();
+
+    if (outcome.phone != null &&
+        outcome.phone!.trim().isNotEmpty &&
+        _phoneController.text.trim().isEmpty) {
+      _phoneController.text = outcome.phone!.trim();
+    }
+    if (outcome.recipientName != null &&
+        outcome.recipientName!.trim().isNotEmpty &&
+        _recipientNameController.text.trim().isEmpty) {
+      _recipientNameController.text = outcome.recipientName!.trim();
+    }
+    if (outcome.note != null &&
+        outcome.note!.trim().isNotEmpty &&
+        _noteController.text.trim().isEmpty) {
+      _noteController.text = outcome.note!.trim();
+    }
   }
 
   Future<void> _pickCustomDateTime(DateTime? currentCustom) async {
@@ -125,6 +260,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
 
       _bannerController.clear();
       _codController.clear();
+      _placeSearchController.clear();
       _addressController.clear();
       _phoneController.clear();
       _recipientNameController.clear();
@@ -144,6 +280,20 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Handle warm-start Zalo shares arriving while this screen is already mounted.
+    // Never steal a new Zalo share while editing an existing order.
+    ref.listen<SharedZaloPayload?>(pendingZaloShareProvider, (previous, next) {
+      if (widget.isEditing) {
+        return;
+      }
+      if (next != null && next.id != _lastConsumedPendingShareId) {
+        _lastConsumedPendingShareId = next.id;
+        _lastConsumedRouteShareText = next.rawText;
+        ref.read(pendingZaloShareProvider.notifier).consume(next.id);
+        unawaited(_parseAndFillZaloText(next.rawText));
+      }
+    });
+
     final state = ref.watch(createOrderControllerProvider);
     final controller = ref.read(createOrderControllerProvider.notifier);
     final theme = Theme.of(context);
@@ -173,6 +323,20 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                   _InfoCallout(
                     icon: Icons.share_location_rounded,
                     text: 'Tin nhắn Zalo: ${widget.initialSharedText}',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (state.isParsingZalo) ...<Widget>[
+                  const _InlineProgressRow(
+                    label: 'Đang tách SĐT và tọa độ từ tin nhắn Zalo...',
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (state.zaloWarningMessage != null) ...<Widget>[
+                  _WarningBanner(
+                    key: const Key('create_order_zalo_warning_banner'),
+                    message: state.zaloWarningMessage!,
+                    onDismiss: controller.clearZaloWarning,
                   ),
                   const SizedBox(height: 12),
                 ],
@@ -210,7 +374,8 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                   style: textTheme.bodyLarge,
                   decoration: const InputDecoration(
                     labelText: 'Nội dung băng chữ',
-                    hintText: 'Ví dụ: Công ty XYZ kính viếng / Chúc mừng khai trương',
+                    hintText:
+                        'Ví dụ: Công ty XYZ kính viếng / Chúc mừng khai trương',
                     prefixIcon: Icon(Icons.campaign_outlined),
                   ),
                 ),
@@ -273,12 +438,69 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // 6. Delivery address & recipient
+                // 6. Address search (saved_places + Goong) + Mini-map + Recipient
                 _SectionHeader(
-                  title: '6. Địa chỉ & người nhận',
+                  title: '6. Địa chỉ, bản đồ & người nhận',
                   style: textTheme.titleMedium,
                 ),
                 const SizedBox(height: 10),
+                TextFormField(
+                  key: const Key('create_order_place_search_field'),
+                  controller: _placeSearchController,
+                  enabled: !state.isSubmitting,
+                  textInputAction: TextInputAction.search,
+                  style: textTheme.bodyLarge,
+                  decoration: InputDecoration(
+                    labelText: 'Tìm địa chỉ Goong hoặc Khách quen (SĐT / tên)',
+                    hintText: 'Nhập tên đường, nhà hàng hoặc SĐT khách quen...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: state.isSearchingPlaces ||
+                            state.isResolvingPlaceDetail
+                        ? const Padding(
+                            padding: EdgeInsets.all(12),
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2.5),
+                            ),
+                          )
+                        : (_placeSearchController.text.isNotEmpty
+                              ? IconButton(
+                                  key: const Key('create_order_clear_search_btn'),
+                                  tooltip: 'Xóa ô tìm kiếm',
+                                  icon: const Icon(Icons.clear_rounded),
+                                  onPressed: () {
+                                    _placeSearchController.clear();
+                                    controller.clearPlaceSuggestions();
+                                    setState(() {});
+                                  },
+                                )
+                              : null),
+                  ),
+                  onChanged: (value) {
+                    setState(() {});
+                    _onSearchQueryChanged(value);
+                  },
+                  onFieldSubmitted: (value) {
+                    _searchDebounceTimer?.cancel();
+                    unawaited(controller.searchPlaces(value));
+                  },
+                ),
+                if (state.placeSearchWarning != null) ...<Widget>[
+                  const SizedBox(height: 8),
+                  _WarningBanner(
+                    key: const Key('create_order_search_warning_banner'),
+                    message: state.placeSearchWarning!,
+                  ),
+                ],
+                if (state.placeSuggestions.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  _PlaceSuggestionsList(
+                    suggestions: state.placeSuggestions,
+                    onTap: _handleSelectSuggestion,
+                  ),
+                ],
+                const SizedBox(height: 12),
                 TextFormField(
                   key: const Key('create_order_address_field'),
                   controller: _addressController,
@@ -299,6 +521,14 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                     }
                     return null;
                   },
+                ),
+                const SizedBox(height: 12),
+                OrderMiniMap(
+                  selectedLocation: state.selectedLatLng,
+                  coordSource: state.coordSource,
+                  enabled: !state.isSubmitting,
+                  onManualPin: controller.setManualPin,
+                  onClearPin: controller.clearLocation,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -347,7 +577,9 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
                 // Primary Save Button (>= 52dp)
                 FilledButton.icon(
                   key: const Key('create_order_submit_button'),
-                  onPressed: (state.isSubmitting || state.isCompressingPhoto)
+                  onPressed: (state.isSubmitting ||
+                          state.isCompressingPhoto ||
+                          state.isParsingZalo)
                       ? null
                       : _handleSubmit,
                   icon: state.isSubmitting
@@ -387,6 +619,29 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+class _InlineProgressRow extends StatelessWidget {
+  const _InlineProgressRow({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: <Widget>[
+        const SizedBox(
+          width: 20,
+          height: 20,
+          child: CircularProgressIndicator(strokeWidth: 2.5),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(label, style: Theme.of(context).textTheme.bodyMedium),
+        ),
+      ],
+    );
+  }
+}
+
 class _InfoCallout extends StatelessWidget {
   const _InfoCallout({required this.icon, required this.text});
 
@@ -411,6 +666,140 @@ class _InfoCallout extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(child: Text(text, style: textTheme.bodyMedium)),
         ],
+      ),
+    );
+  }
+}
+
+class _WarningBanner extends StatelessWidget {
+  const _WarningBanner({
+    super.key,
+    required this.message,
+    this.onDismiss,
+  });
+
+  final String message;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8E1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFFFB300), width: 1.4),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Icon(
+            Icons.warning_amber_rounded,
+            color: Color(0xFF8D4E00),
+            size: 24,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: textTheme.bodyMedium?.copyWith(
+                color: const Color(0xFF6B3A00),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          if (onDismiss != null)
+            IconButton(
+              tooltip: 'Đóng thông báo',
+              icon: const Icon(Icons.close_rounded, size: 20),
+              color: const Color(0xFF6B3A00),
+              onPressed: onDismiss,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlaceSuggestionsList extends StatelessWidget {
+  const _PlaceSuggestionsList({
+    required this.suggestions,
+    required this.onTap,
+  });
+
+  final List<PlaceSuggestion> suggestions;
+  final ValueChanged<PlaceSuggestion> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Card(
+      key: const Key('create_order_place_suggestions_list'),
+      child: ListView.separated(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: suggestions.length,
+        separatorBuilder: (context, index) => const Divider(height: 1),
+        itemBuilder: (context, index) {
+          final item = suggestions[index];
+          return ListTile(
+            key: Key('place_suggestion_${item.id}'),
+            leading: Icon(
+              item.isSavedPlace
+                  ? Icons.bookmark_rounded
+                  : Icons.location_on_rounded,
+              color: item.isSavedPlace
+                  ? colorScheme.primary
+                  : const Color(0xFF1565C0),
+              size: 28,
+            ),
+            title: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    item.title,
+                    style: textTheme.titleSmall,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: item.isSavedPlace
+                        ? const Color(0xFFE8F5E9)
+                        : const Color(0xFFE3F2FD),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    item.isSavedPlace ? 'Khách quen' : 'Goong',
+                    style: textTheme.labelSmall?.copyWith(
+                      color: item.isSavedPlace
+                          ? colorScheme.primary
+                          : const Color(0xFF0D47A1),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Text(
+              item.phone != null && item.phone!.trim().isNotEmpty
+                  ? '${item.subtitle} • ${item.phone}'
+                  : item.subtitle,
+              style: textTheme.bodySmall,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: () => onTap(item),
+          );
+        },
       ),
     );
   }
@@ -543,7 +932,10 @@ class _FlowerPhotoSection extends StatelessWidget {
                 child: CircularProgressIndicator(strokeWidth: 2.5),
               ),
               const SizedBox(width: 14),
-              Text('Đang nén ảnh mẫu hoa ≤ 250KB...', style: textTheme.bodyMedium),
+              Text(
+                'Đang nén ảnh mẫu hoa ≤ 250KB...',
+                style: textTheme.bodyMedium,
+              ),
             ],
           ),
         ),
