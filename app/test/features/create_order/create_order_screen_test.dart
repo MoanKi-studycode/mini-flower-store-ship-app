@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -244,9 +245,63 @@ void main() {
       expect(saveCalled, isFalse);
       expect(find.text('Vui lòng nhập địa chỉ giao hoa.'), findsOneWidget);
       expect(
-        find.text('Vui lòng nhập số tiền thu hộ hợp lệ (VND).'),
+        find.text('Vui lòng nhập số tiền thu hộ > 0đ (hoặc chọn Đã CK).'),
         findsOneWidget,
       );
     });
+
+    testWidgets(
+      'guards against double-tap on Save button so order is only created once',
+      (tester) async {
+        final saveCompleter = Completer<void>();
+        var saveCount = 0;
+        final repo = CreateOrderRepository(
+          generateOrderId: () => 'ord-once',
+          saveOrder: (_) {
+            saveCount++;
+            return saveCompleter.future;
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentOrderAuthorProvider.overrideWithValue(
+                const OrderAuthor(uid: 'uid-tin', displayName: 'Tín'),
+              ),
+              createOrderRepositoryProvider.overrideWithValue(repo),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const CreateOrderScreen(),
+            ),
+          ),
+        );
+
+        final paidBtn = find.byKey(const Key('payment_status_PAID_TRANSFER'));
+        await tester.ensureVisible(paidBtn);
+        await tester.tap(paidBtn);
+        await tester.pumpAndSettle();
+
+        final addressField = find.byKey(const Key('create_order_address_field'));
+        await tester.ensureVisible(addressField);
+        await tester.enterText(addressField, '88 Hoàng Hoa Thám, Nha Trang');
+
+        final submitButton = find.byKey(const Key('create_order_submit_button'));
+        await tester.ensureVisible(submitButton);
+
+        // Two rapid taps before the first save completes.
+        await tester.tap(submitButton);
+        await tester.tap(submitButton);
+        await tester.pump();
+
+        expect(saveCount, 1);
+        expect(find.text('Đang lưu đơn hoa...'), findsOneWidget);
+
+        saveCompleter.complete();
+        await tester.pumpAndSettle();
+        expect(saveCount, 1);
+      },
+    );
   });
 }

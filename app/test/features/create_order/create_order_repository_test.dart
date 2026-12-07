@@ -180,5 +180,48 @@ void main() {
         ),
       );
     });
+
+    test(
+      'rolls back uploaded flower photo in Storage when Firestore save fails',
+      () async {
+        final rolledBackOrderIds = <String>[];
+        final repo = CreateOrderRepository(
+          generateOrderId: () => 'ord-rollback',
+          uploadFlowerPhoto: ({
+            required String orderId,
+            required Uint8List bytes,
+            required String contentType,
+          }) async => 'https://storage.example/orders/$orderId/flower.webp',
+          deleteFlowerPhoto: (orderId) async {
+            rolledBackOrderIds.add(orderId);
+          },
+          saveOrder: (_) async => throw StateError('firestore unavailable'),
+        );
+
+        await expectLater(
+          () => repo.createOrder(
+            draft: CreateOrderDraft(
+              flowerType: FlowerType.bouquet,
+              precompressedPhotoBytes: Uint8List(40 * 1024),
+              addressText: '15 Yersin, Nha Trang',
+              deliveryTimeMode: DeliveryTimeMode.now,
+              scheduledAt: DateTime.utc(2026, 12, 7, 10, 0),
+              paymentStatus: PaymentStatus.paidTransfer,
+            ),
+            createdByUid: 'uid-tin',
+            createdByName: 'Tín',
+          ),
+          throwsA(
+            isA<CreateOrderException>().having(
+              (e) => e.code,
+              'code',
+              CreateOrderErrorCode.saveFailed,
+            ),
+          ),
+        );
+
+        expect(rolledBackOrderIds, <String>['ord-rollback']);
+      },
+    );
   });
 }

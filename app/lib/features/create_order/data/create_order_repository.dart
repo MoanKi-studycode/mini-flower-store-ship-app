@@ -85,6 +85,9 @@ typedef FlowerPhotoUploader =
       required String contentType,
     });
 
+/// Deletes an uploaded flower sample photo on rollback if Firestore save fails.
+typedef DeleteFlowerPhotoCallback = Future<void> Function(String orderId);
+
 /// Persists a newly created [Order] into Firestore `orders/{orderId}`.
 typedef SaveOrderCallback = Future<void> Function(Order order);
 
@@ -98,6 +101,7 @@ class CreateOrderRepository {
     ImageCompressor? imageCompressor,
     OrderIdGenerator? generateOrderId,
     FlowerPhotoUploader? uploadFlowerPhoto,
+    DeleteFlowerPhotoCallback? deleteFlowerPhoto,
     SaveOrderCallback? saveOrder,
     DateTime Function()? clock,
   }) : _firestore = firestore,
@@ -105,6 +109,7 @@ class CreateOrderRepository {
        _imageCompressor = imageCompressor ?? ImageCompressor(),
        _customGenerateOrderId = generateOrderId,
        _customUploadFlowerPhoto = uploadFlowerPhoto,
+       _customDeleteFlowerPhoto = deleteFlowerPhoto,
        _customSaveOrder = saveOrder,
        _clock = clock ?? DateTime.now;
 
@@ -113,6 +118,7 @@ class CreateOrderRepository {
   final ImageCompressor _imageCompressor;
   final OrderIdGenerator? _customGenerateOrderId;
   final FlowerPhotoUploader? _customUploadFlowerPhoto;
+  final DeleteFlowerPhotoCallback? _customDeleteFlowerPhoto;
   final SaveOrderCallback? _customSaveOrder;
   final DateTime Function() _clock;
 
@@ -151,6 +157,7 @@ class CreateOrderRepository {
 
     final orderId = _nextOrderId();
     var flowerPhotoUrl = _normalizeOptional(draft.existingFlowerPhotoUrl);
+    var uploadedNewPhoto = false;
 
     final photoBytes = await _resolveCompressedPhotoBytes(draft);
     if (photoBytes != null) {
@@ -160,6 +167,7 @@ class CreateOrderRepository {
           bytes: photoBytes,
           contentType: 'image/webp',
         );
+        uploadedNewPhoto = true;
       } catch (_) {
         throw const CreateOrderException(
           CreateOrderErrorCode.photoUploadFailed,
@@ -195,6 +203,9 @@ class CreateOrderRepository {
     try {
       await _persistOrder(order);
     } catch (_) {
+      if (uploadedNewPhoto) {
+        await _tryRollbackPhoto(orderId);
+      }
       throw const CreateOrderException(
         CreateOrderErrorCode.saveFailed,
         'Không thể lưu đơn hoa lúc này. Vui lòng thử lại.',
@@ -274,6 +285,25 @@ class CreateOrderRepository {
     final ref = storage.ref().child(buildFlowerPhotoStoragePath(orderId));
     await ref.putData(bytes, SettableMetadata(contentType: contentType));
     return ref.getDownloadURL();
+  }
+
+  Future<void> _tryRollbackPhoto(String orderId) async {
+    try {
+      final customDelete = _customDeleteFlowerPhoto;
+      if (customDelete != null) {
+        await customDelete(orderId);
+        return;
+      }
+      if (_customUploadFlowerPhoto != null && _storage == null) {
+        return;
+      }
+      final storage = _storage ?? FirebaseStorage.instance;
+      await storage.ref().child(buildFlowerPhotoStoragePath(orderId)).delete();
+    } catch (error) {
+      debugPrint(
+        'CreateOrderRepository: rollback photo delete skipped for $orderId: $error',
+      );
+    }
   }
 
   Future<void> _persistOrder(Order order) async {

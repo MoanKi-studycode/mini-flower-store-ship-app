@@ -114,7 +114,8 @@ String formatShortScheduledTime(DateTime dateTime) {
 }
 
 /// [TextInputFormatter] that strips non-digits and inserts dot thousands
-/// separators (`800000` -> `800.000`) while keeping cursor movement natural.
+/// separators (`800000` -> `800.000`) while preserving cursor position for
+/// mid-string edits.
 class VndThousandsInputFormatter extends TextInputFormatter {
   const VndThousandsInputFormatter({this.maxValue = kMaxCodAmountVnd});
 
@@ -139,9 +140,35 @@ class VndThousandsInputFormatter extends TextInputFormatter {
     }
 
     final formatted = formatVndDigits(parsed);
+
+    // Count how many digits appeared before the user's cursor in newValue,
+    // accounting for leading zeros stripped by int.tryParse.
+    final clampedCursor = newValue.selection.end.clamp(0, newValue.text.length);
+    final rawBeforeCursor = newValue.text
+        .substring(0, clampedCursor)
+        .replaceAll(RegExp(r'[^0-9]'), '');
+    final normalizedDigits = parsed.toString();
+    final leadingZerosStripped = rawDigits.length - normalizedDigits.length;
+    final targetDigitsBeforeCursor =
+        (rawBeforeCursor.length - leadingZerosStripped).clamp(
+          0,
+          normalizedDigits.length,
+        );
+
+    var newCursorOffset = 0;
+    var digitsSeen = 0;
+    while (newCursorOffset < formatted.length &&
+        digitsSeen < targetDigitsBeforeCursor) {
+      if (formatted.codeUnitAt(newCursorOffset) >= 48 &&
+          formatted.codeUnitAt(newCursorOffset) <= 57) {
+        digitsSeen++;
+      }
+      newCursorOffset++;
+    }
+
     return TextEditingValue(
       text: formatted,
-      selection: TextSelection.collapsed(offset: formatted.length),
+      selection: TextSelection.collapsed(offset: newCursorOffset),
     );
   }
 }

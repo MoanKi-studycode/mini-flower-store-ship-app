@@ -36,6 +36,7 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   final _phoneController = TextEditingController();
   final _recipientNameController = TextEditingController();
   final _noteController = TextEditingController();
+  bool _isLocalSubmitting = false;
 
   @override
   void dispose() {
@@ -96,41 +97,49 @@ class _CreateOrderScreenState extends ConsumerState<CreateOrderScreen> {
   }
 
   Future<void> _handleSubmit() async {
+    if (_isLocalSubmitting) {
+      return;
+    }
     FocusScope.of(context).unfocus();
     final isValid = _formKey.currentState?.validate() ?? false;
     if (!isValid) {
       return;
     }
 
-    final created = await ref
-        .read(createOrderControllerProvider.notifier)
-        .submitOrder(
-          addressText: _addressController.text,
-          bannerText: _bannerController.text,
-          recipientName: _recipientNameController.text,
-          recipientPhone: _phoneController.text,
-          rawCodAmount: _codController.text,
-          note: _noteController.text,
-        );
+    _isLocalSubmitting = true;
+    try {
+      final created = await ref
+          .read(createOrderControllerProvider.notifier)
+          .submitOrder(
+            addressText: _addressController.text,
+            bannerText: _bannerController.text,
+            recipientName: _recipientNameController.text,
+            recipientPhone: _phoneController.text,
+            rawCodAmount: _codController.text,
+            note: _noteController.text,
+          );
 
-    if (!mounted || created == null) {
-      return;
-    }
+      if (!mounted || created == null) {
+        return;
+      }
 
-    _bannerController.clear();
-    _codController.clear();
-    _addressController.clear();
-    _phoneController.clear();
-    _recipientNameController.clear();
-    _noteController.clear();
+      _bannerController.clear();
+      _codController.clear();
+      _addressController.clear();
+      _phoneController.clear();
+      _recipientNameController.clear();
+      _noteController.clear();
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Đã tạo đơn ${created.flowerType.label} thành công!',
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã tạo đơn ${created.flowerType.label} thành công!',
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _isLocalSubmitting = false;
+    }
   }
 
   @override
@@ -803,8 +812,8 @@ class _PaymentSection extends StatelessWidget {
                 return null;
               }
               final parsed = parseVndInput(value ?? '');
-              if (parsed == null) {
-                return 'Vui lòng nhập số tiền thu hộ hợp lệ (VND).';
+              if (parsed == null || parsed <= 0) {
+                return 'Vui lòng nhập số tiền thu hộ > 0đ (hoặc chọn Đã CK).';
               }
               return null;
             },

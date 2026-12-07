@@ -148,6 +148,8 @@ class CreateOrderState {
 /// Manages the Create Order 15-second form state, `<= 250KB` photo compression,
 /// and Firestore order persistence.
 class CreateOrderController extends Notifier<CreateOrderState> {
+  bool _submitInFlight = false;
+
   @override
   CreateOrderState build() => const CreateOrderState();
 
@@ -239,6 +241,9 @@ class CreateOrderController extends Notifier<CreateOrderState> {
   }
 
   /// Validates and creates the order with `expireAt = createdAt + 15 days`.
+  ///
+  /// Uses a synchronous [_submitInFlight] lock in addition to [state.isSubmitting]
+  /// so rapid double-taps within the same frame can never create duplicate orders.
   Future<Order?> submitOrder({
     required String addressText,
     String? bannerText,
@@ -251,7 +256,7 @@ class CreateOrderController extends Notifier<CreateOrderState> {
     CoordSource? coordSource,
     DateTime? nowOverride,
   }) async {
-    if (state.isSubmitting || state.isCompressingPhoto) {
+    if (_submitInFlight || state.isSubmitting || state.isCompressingPhoto) {
       return null;
     }
 
@@ -271,10 +276,10 @@ class CreateOrderController extends Notifier<CreateOrderState> {
         return null;
       }
       final parsedCod = parseVndInput(rawCod);
-      if (parsedCod == null) {
+      if (parsedCod == null || parsedCod <= 0) {
         state = state.copyWith(
           errorMessage:
-              'Số tiền thu hộ không hợp lệ. Vui lòng nhập số tiền VND (tối đa 500.000.000đ).',
+              'Số tiền thu hộ phải lớn hơn 0đ (tối đa 500.000.000đ), hoặc chọn "Đã CK".',
         );
         return null;
       }
@@ -289,6 +294,7 @@ class CreateOrderController extends Notifier<CreateOrderState> {
       return null;
     }
 
+    _submitInFlight = true;
     state = state.copyWith(
       isSubmitting: true,
       clearError: true,
@@ -339,6 +345,8 @@ class CreateOrderController extends Notifier<CreateOrderState> {
         errorMessage: 'Không thể tạo đơn hoa lúc này. Vui lòng thử lại.',
       );
       return null;
+    } finally {
+      _submitInFlight = false;
     }
   }
 

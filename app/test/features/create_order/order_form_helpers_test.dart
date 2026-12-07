@@ -1,5 +1,6 @@
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/features/create_order/data/order_form_helpers.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -74,14 +75,33 @@ void main() {
       const formatter = VndThousandsInputFormatter();
       final result = formatter.formatEditUpdate(
         const TextEditingValue(text: '80.000'),
-        const TextEditingValue(text: '800000'),
+        const TextEditingValue(
+          text: '800000',
+          selection: TextSelection.collapsed(offset: 6),
+        ),
       );
       expect(result.text, '800.000');
+      expect(result.selection.baseOffset, 7);
+
+      // Mid-string edit: inserting '5' after '8' in '80.000' -> '850.000' with
+      // cursor staying right after '85' (offset 2), not jumping to end.
+      final midEdit = formatter.formatEditUpdate(
+        const TextEditingValue(text: '80.000'),
+        const TextEditingValue(
+          text: '850.000',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+      );
+      expect(midEdit.text, '850.000');
+      expect(midEdit.selection.baseOffset, 2);
 
       // Exceeding maxValue preserves old value.
       final capped = formatter.formatEditUpdate(
         const TextEditingValue(text: '500.000.000'),
-        const TextEditingValue(text: '5000000000'),
+        const TextEditingValue(
+          text: '5000000000',
+          selection: TextSelection.collapsed(offset: 10),
+        ),
       );
       expect(capped.text, '500.000.000');
     });
