@@ -14,12 +14,13 @@ List<Order> filterAndSortPendingOrders(
   required DateTime now,
 }) {
   final nowUtc = now.toUtc();
-  final active = orders
-      .where(
-        (order) =>
-            order.status == OrderStatus.pending && !order.isExpiredAt(nowUtc),
-      )
-      .toList(growable: true);
+  final deduplicatedById = <String, Order>{};
+  for (final order in orders) {
+    if (order.status == OrderStatus.pending && !order.isExpiredAt(nowUtc)) {
+      deduplicatedById[order.id] = order;
+    }
+  }
+  final active = deduplicatedById.values.toList(growable: true);
 
   active.sort((a, b) {
     final scheduledCmp = a.scheduledAt.toUtc().compareTo(b.scheduledAt.toUtc());

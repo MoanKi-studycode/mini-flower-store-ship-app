@@ -172,7 +172,15 @@ class PendingOrderCard extends StatelessWidget {
                           ),
                         ],
                         const SizedBox(height: 8),
-                        _PaymentBadge(order: order),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            _PaymentBadge(order: order),
+                            if (!order.hasCoordinates)
+                              _MissingCoordinatesBadge(orderId: order.id),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -253,12 +261,24 @@ class _FlowerSampleThumbnail extends StatelessWidget {
     required this.palette,
   });
 
+  static const int _memCacheDimensionPx = 256;
+  static const int _diskCacheDimensionPx = 320;
+
   final String? photoUrl;
   final FlowerTypePalette palette;
+
+  bool _isHttpUrl(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null || !uri.hasAuthority) {
+      return false;
+    }
+    return uri.scheme == 'http' || uri.scheme == 'https';
+  }
 
   @override
   Widget build(BuildContext context) {
     final trimmedUrl = (photoUrl ?? '').trim();
+    final hasValidHttpUrl = _isHttpUrl(trimmedUrl);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
@@ -270,10 +290,14 @@ class _FlowerSampleThumbnail extends StatelessWidget {
           border: Border.all(color: palette.border, width: 1.2),
           borderRadius: BorderRadius.circular(12),
         ),
-        child: trimmedUrl.isNotEmpty
+        child: hasValidHttpUrl
             ? CachedNetworkImage(
                 imageUrl: trimmedUrl,
                 fit: BoxFit.cover,
+                memCacheWidth: _memCacheDimensionPx,
+                memCacheHeight: _memCacheDimensionPx,
+                maxWidthDiskCache: _diskCacheDimensionPx,
+                maxHeightDiskCache: _diskCacheDimensionPx,
                 placeholder: (context, url) => Center(
                   child: Icon(
                     palette.icon,
@@ -296,6 +320,44 @@ class _FlowerSampleThumbnail extends StatelessWidget {
                   size: 36,
                 ),
               ),
+      ),
+    );
+  }
+}
+
+class _MissingCoordinatesBadge extends StatelessWidget {
+  const _MissingCoordinatesBadge({required this.orderId});
+
+  final String orderId;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: Key('pending_order_no_coords_$orderId'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8E1),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE6A700), width: 1),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            Icons.location_off_rounded,
+            size: 18,
+            color: Color(0xFF8D4E00),
+          ),
+          SizedBox(width: 6),
+          Text(
+            'Chưa có ghim bản đồ',
+            style: TextStyle(
+              fontSize: kMinBodyFontSize,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF8D4E00),
+            ),
+          ),
+        ],
       ),
     );
   }

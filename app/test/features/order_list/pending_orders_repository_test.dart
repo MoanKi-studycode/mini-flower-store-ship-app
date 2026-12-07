@@ -82,6 +82,27 @@ void main() {
         );
       },
     );
+
+    test('deduplicates orders by id keeping the latest occurrence', () {
+      final now = DateTime.utc(2026, 12, 20, 10, 0);
+      final created = DateTime.utc(2026, 12, 19, 8, 0);
+
+      final result = filterAndSortPendingOrders(<Order>[
+        _makeOrder(
+          id: 'ord-dup',
+          scheduledAt: DateTime.utc(2026, 12, 20, 14, 0),
+          createdAt: created,
+        ),
+        _makeOrder(
+          id: 'ord-dup',
+          scheduledAt: DateTime.utc(2026, 12, 20, 11, 0),
+          createdAt: created,
+        ),
+      ], now: now);
+
+      expect(result, hasLength(1));
+      expect(result.single.scheduledAt, DateTime.utc(2026, 12, 20, 11, 0));
+    });
   });
 
   group('PendingOrdersRepository', () {

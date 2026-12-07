@@ -22,17 +22,6 @@ class OrderListScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    ref.listen<AsyncValue<List<Order>>>(pendingOrdersStreamProvider, (
-      previous,
-      next,
-    ) {
-      next.whenData((orders) {
-        ref
-            .read(orderSelectionProvider.notifier)
-            .reconcileWithAvailableOrders(orders);
-      });
-    });
-
     final ordersAsync = ref.watch(pendingOrdersStreamProvider);
     final selection = ref.watch(orderSelectionProvider);
     final selectionNotifier = ref.read(orderSelectionProvider.notifier);
@@ -40,9 +29,12 @@ class OrderListScreen extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     final currentOrders = ordersAsync.asData?.value ?? const <Order>[];
+    final selectedOrders = currentOrders
+        .where((order) => selection.isSelected(order.id))
+        .toList(growable: false);
     final allSelected =
         currentOrders.isNotEmpty &&
-        selection.selectedCount == currentOrders.length;
+        selectedOrders.length == currentOrders.length;
 
     return Scaffold(
       appBar: AppBar(
@@ -153,6 +145,7 @@ class OrderListScreen extends ConsumerWidget {
                   itemBuilder: (context, index) {
                     final order = orders[index];
                     return PendingOrderCard(
+                      key: ValueKey<String>(order.id),
                       order: order,
                       isSelected: selection.isSelected(order.id),
                       onToggleSelected: () =>
@@ -169,11 +162,9 @@ class OrderListScreen extends ConsumerWidget {
               },
             ),
           ),
-          if (selection.hasSelection)
+          if (selectedOrders.isNotEmpty)
             _SelectedOrdersBottomBar(
-              selectedOrders: currentOrders
-                  .where((order) => selection.isSelected(order.id))
-                  .toList(growable: false),
+              selectedOrders: selectedOrders,
               onClear: selectionNotifier.clearSelection,
               onStartDelivery: (selected) {
                 final handler = onStartDelivery;
@@ -270,6 +261,13 @@ class _SelectedOrdersBottomBar extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
           child: Row(
             children: <Widget>[
+              IconButton.outlined(
+                key: const Key('order_list_clear_selection_btn'),
+                tooltip: 'Bỏ chọn tất cả',
+                onPressed: onClear,
+                icon: const Icon(Icons.close_rounded),
+              ),
+              const SizedBox(width: 10),
               Expanded(
                 child: FilledButton.icon(
                   key: const Key('order_list_start_delivery_btn'),

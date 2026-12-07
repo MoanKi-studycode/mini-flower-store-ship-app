@@ -15,6 +15,8 @@ Order _pendingOrder({
   String? bannerText,
   String? flowerPhotoUrl,
   required String addressText,
+  double? lat,
+  double? lng,
   required DateTime scheduledAt,
   PaymentStatus paymentStatus = PaymentStatus.unpaid,
   int codAmount = 800000,
@@ -31,6 +33,8 @@ Order _pendingOrder({
     recipientName: 'Chú Bảy',
     recipientPhone: '0905111222',
     addressText: addressText,
+    lat: lat,
+    lng: lng,
     deliveryTimeMode: DeliveryTimeMode.in15m,
     scheduledAt: scheduledAt,
     paymentStatus: paymentStatus,
@@ -55,12 +59,15 @@ void main() {
           bannerText: 'Công ty XYZ kính viếng',
           flowerPhotoUrl: 'https://firebasestorage.example/orders/ord-1/flower.webp',
           addressText: '23 Trần Phú, Nha Trang',
+          lat: 12.2388,
+          lng: 109.1967,
           scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
           codAmount: 800000,
         );
         final order2 = _pendingOrder(
           id: 'ord-2',
           flowerType: FlowerType.bouquet,
+          flowerPhotoUrl: '/local/invalid/path.webp',
           addressText: '15 Lê Thánh Tôn, Nha Trang',
           scheduledAt: DateTime.utc(2026, 12, 7, 9, 30),
           paymentStatus: PaymentStatus.paidTransfer,
@@ -100,7 +107,21 @@ void main() {
         expect(find.text('Vòng hoa lớn'), findsOneWidget);
         expect(find.text('Bông lẻ/Bó'), findsOneWidget);
         expect(find.text('Băng chữ: Công ty XYZ kính viếng'), findsOneWidget);
-        expect(find.byType(CachedNetworkImage), findsOneWidget);
+        // Only valid http/https photo URL uses CachedNetworkImage (with memory cache cap).
+        final cachedImgFinder = find.byType(CachedNetworkImage);
+        expect(cachedImgFinder, findsOneWidget);
+        final cachedImg = tester.widget<CachedNetworkImage>(cachedImgFinder);
+        expect(cachedImg.memCacheWidth, 256);
+        expect(cachedImg.memCacheHeight, 256);
+        // Missing coordinates warning shown for ord-2 only.
+        expect(
+          find.byKey(const Key('pending_order_no_coords_ord-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('pending_order_no_coords_ord-2')),
+          findsOneWidget,
+        );
         expect(find.text('Thu tiền mặt: 800.000đ'), findsOneWidget);
         expect(find.text('Đã chuyển khoản'), findsOneWidget);
 
@@ -137,6 +158,16 @@ void main() {
           find.textContaining('1 đơn bạn vừa tích chọn đã được người nhà nhận'),
           findsOneWidget,
         );
+
+        // Clear selection directly from bottom bar thumb zone.
+        await tester.tap(
+          find.byKey(const Key('order_list_clear_selection_btn')),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const Key('order_list_selection_bar')),
+          findsNothing,
+        );
       },
     );
 
@@ -171,5 +202,59 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('order_list_retry_btn')), findsOneWidget);
     });
+
+    test(
+      'OrderSelectionNotifier reconciles claimed orders at controller level without widget mounted',
+      () async {
+        final streamController = StreamController<List<Order>>.broadcast();
+        addTearDown(streamController.close);
+
+        final repo = PendingOrdersRepository(
+          clock: () => DateTime.utc(2026, 12, 7, 8, 30),
+          watchRawPendingOrders: () => streamController.stream,
+        );
+        final container = ProviderContainer(
+          overrides: [
+            pendingOrdersRepositoryProvider.overrideWithValue(repo),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final sub = container.listen(
+          orderSelectionProvider,
+          (previous, next) {},
+          fireImmediately: true,
+        );
+        addTearDown(sub.close);
+
+        final order1 = _pendingOrder(
+          id: 'ord-1',
+          addressText: '23 Trần Phú',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
+        );
+        final order2 = _pendingOrder(
+          id: 'ord-2',
+          addressText: '15 Lê Thánh Tôn',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 30),
+        );
+
+        streamController.add(<Order>[order1, order2]);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        container.read(orderSelectionProvider.notifier).selectAll(<Order>[
+          order1,
+          order2,
+        ]);
+        expect(container.read(orderSelectionProvider).selectedCount, 2);
+
+        // Stream drops ord-1 while no OrderListScreen is mounted.
+        streamController.add(<Order>[order2]);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final state = container.read(orderSelectionProvider);
+        expect(state.selectedOrderIds, <String>{'ord-2'});
+        expect(state.syncNotice, contains('1 đơn bạn vừa tích chọn'));
+      },
+    );
   });
 }

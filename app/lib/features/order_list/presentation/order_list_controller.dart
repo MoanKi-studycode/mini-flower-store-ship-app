@@ -84,7 +84,15 @@ class OrderSelectionState {
 /// selections automatically when realtime snapshots remove claimed orders.
 class OrderSelectionNotifier extends Notifier<OrderSelectionState> {
   @override
-  OrderSelectionState build() => OrderSelectionState();
+  OrderSelectionState build() {
+    ref.listen<AsyncValue<List<Order>>>(pendingOrdersStreamProvider, (
+      previous,
+      next,
+    ) {
+      next.whenData(reconcileWithAvailableOrders);
+    });
+    return OrderSelectionState();
+  }
 
   /// Toggles selection of a single pending order.
   void toggle(String orderId) {
