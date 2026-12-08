@@ -123,7 +123,13 @@ class OrderSelectionNotifier extends Notifier<OrderSelectionState> {
       previous,
       next,
     ) {
-      next.whenData(reconcileWithAvailableOrders);
+      next.whenData((orders) {
+        final isSelfClaiming = ref.read(orderClaimControllerProvider).isClaiming;
+        reconcileWithAvailableOrders(
+          orders,
+          suppressNotice: isSelfClaiming,
+        );
+      });
     });
     return OrderSelectionState();
   }
@@ -158,8 +164,16 @@ class OrderSelectionNotifier extends Notifier<OrderSelectionState> {
   /// Prunes any checked `orderId` that is no longer present in [availableOrders]
   /// (for instance, claimed by another family member or cancelled on stream).
   ///
+  /// When [suppressNotice] is `true` (e.g., this user's own claim transaction
+  /// is currently in-flight and caused Firestore's local snapshot to fire
+  /// before the transaction Future resolves), disappeared IDs are pruned
+  /// silently so no false "claimed by another member" banner flashes.
+  ///
   /// Returns the list of order IDs that were pruned.
-  List<String> reconcileWithAvailableOrders(List<Order> availableOrders) {
+  List<String> reconcileWithAvailableOrders(
+    List<Order> availableOrders, {
+    bool suppressNotice = false,
+  }) {
     if (state.selectedOrderIds.isEmpty) {
       return const <String>[];
     }
@@ -180,6 +194,14 @@ class OrderSelectionNotifier extends Notifier<OrderSelectionState> {
       return const <String>[];
     }
 
+    if (suppressNotice) {
+      state = OrderSelectionState(
+        selectedOrderIds: retained,
+        syncNotice: null,
+      );
+      return List<String>.unmodifiable(removed);
+    }
+
     final notice = removed.length == 1
         ? '1 đơn bạn vừa tích chọn đã được người nhà nhận hoặc không còn chờ giao.'
         : '${removed.length} đơn bạn vừa tích chọn đã được người nhà nhận hoặc không còn chờ giao.';
@@ -195,11 +217,12 @@ class OrderSelectionNotifier extends Notifier<OrderSelectionState> {
   /// a concurrent-claim notice (used after this user finishes claiming).
   void removeOrderIds(Iterable<String> orderIds) {
     final idsToRemove = orderIds.map((id) => id.trim()).toSet();
-    if (idsToRemove.isEmpty || state.selectedOrderIds.isEmpty) {
+    if (idsToRemove.isEmpty) {
       return;
     }
     final remaining = state.selectedOrderIds.difference(idsToRemove);
-    if (remaining.length == state.selectedOrderIds.length) {
+    if (remaining.length == state.selectedOrderIds.length &&
+        state.syncNotice == null) {
       return;
     }
     state = state.copyWith(selectedOrderIds: remaining, clearSyncNotice: true);

@@ -403,6 +403,85 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'suppresses false syncNotice when local stream removes order mid-claim transaction',
+      (tester) async {
+        final streamController = StreamController<List<Order>>.broadcast();
+        addTearDown(streamController.close);
+
+        final order1 = _pendingOrder(
+          id: 'ord-1',
+          addressText: '23 Trần Phú, Nha Trang',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
+        );
+        final repo = PendingOrdersRepository(
+          clock: () => DateTime.utc(2026, 12, 7, 8, 30),
+          watchRawPendingOrders: () => streamController.stream,
+        );
+
+        final txGate = Completer<void>();
+        final claimService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          clock: () => DateTime.utc(2026, 12, 7, 8, 35),
+          runTransaction: (body) async {
+            final docs = <String, Map<String, dynamic>>{
+              'ord-1': order1.toFirestore(),
+            };
+            final result = await body(_TestClaimTransactionHandle(docs));
+            // Simulate Firestore local snapshot removing ord-1 before the
+            // transaction Future resolves back to OrderClaimController.
+            streamController.add(const <Order>[]);
+            await txGate.future;
+            return result;
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pendingOrdersRepositoryProvider.overrideWithValue(repo),
+              orderClaimServiceProvider.overrideWithValue(claimService),
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-bo', displayName: 'Bố'),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const OrderListScreen(),
+            ),
+          ),
+        );
+
+        streamController.add(<Order>[order1]);
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('pending_order_checkbox_ord-1')));
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const Key('order_list_start_delivery_btn')),
+        );
+        await tester.pump();
+
+        // While transaction is still finishing, stream emitted empty list.
+        // No false "already claimed by another family member" banner may appear!
+        expect(
+          find.byKey(const Key('order_list_sync_notice_banner')),
+          findsNothing,
+        );
+
+        txGate.complete();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('order_list_sync_notice_banner')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('order_list_empty_text')), findsOneWidget);
+      },
+    );
   });
 }
 

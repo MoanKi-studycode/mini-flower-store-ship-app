@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/firebase/firestore_constants.dart';
@@ -431,8 +433,70 @@ void main() {
             'assignedToName': 'Bố',
             'updatedBy': 'uid-bo',
             'updatedAt': Timestamp.fromDate(now),
+            'lastAlertMessage': null,
           }),
         ).called(1);
+      },
+    );
+
+    test(
+      'maps transaction timeout and Firestore aborted contention to clear error codes',
+      () async {
+        final slowService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          transactionTimeout: const Duration(milliseconds: 30),
+          runTransaction: (body) =>
+              Completer<ClaimOrdersResult>().future, // hangs forever
+          clock: () => now,
+        );
+
+        await expectLater(
+          () => slowService.claimOrdersForDelivery(
+            orderIds: const <String>['ord-1'],
+            member: memberBo,
+          ),
+          throwsA(
+            isA<ClaimOrdersException>()
+                .having((e) => e.code, 'code', ClaimOrdersErrorCode.networkRequired)
+                .having((e) => e.message, 'message', kNetworkRequiredToClaimMessage),
+          ),
+        );
+
+        final abortedService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          runTransaction: (body) async {
+            throw FirebaseException(
+              plugin: 'cloud_firestore',
+              code: 'aborted',
+              message: 'Transaction aborted due to contention',
+            );
+          },
+          clock: () => now,
+        );
+
+        await expectLater(
+          () => abortedService.claimOrdersForDelivery(
+            orderIds: const <String>['ord-1'],
+            member: memberBo,
+          ),
+          throwsA(
+            isA<ClaimOrdersException>()
+                .having(
+                  (e) => e.code,
+                  'code',
+                  ClaimOrdersErrorCode.contentionAborted,
+                )
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('thao tác cùng lúc'),
+                ),
+          ),
+        );
       },
     );
 

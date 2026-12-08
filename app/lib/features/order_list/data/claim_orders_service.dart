@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/firebase/firestore_constants.dart';
@@ -19,6 +21,7 @@ enum ClaimOrdersErrorCode {
   networkRequired(kNetworkRequiredToClaimCode),
   unauthenticated('UNAUTHENTICATED'),
   emptyOrderSelection('EMPTY_ORDER_SELECTION'),
+  contentionAborted('CONTENTION_ABORTED'),
   transactionFailed('TRANSACTION_FAILED');
 
   const ClaimOrdersErrorCode(this.code);
@@ -271,6 +274,9 @@ class _FirestoreClaimTransactionHandle implements ClaimOrderTransactionHandle {
 
 /// Builds the Firestore field update payload for locking a `PENDING` order into
 /// `DELIVERING` while satisfying every invariant in `firestore.rules`.
+///
+/// Clears any stale `lastAlertMessage` left over from a previously returned
+/// delivery attempt so the new shipper starts with a clean delivery card.
 Map<String, dynamic> buildClaimOrderUpdateFields({
   required ClaimingMember member,
   required DateTime updatedAtUtc,
@@ -284,6 +290,7 @@ Map<String, dynamic> buildClaimOrderUpdateFields({
     'assignedToName': resolvedName,
     'updatedBy': member.uid.trim(),
     'updatedAt': Timestamp.fromDate(updatedAtUtc.toUtc()),
+    'lastAlertMessage': null,
   };
 }
 
@@ -308,16 +315,19 @@ class OrderClaimService {
     ClaimConnectivityChecker? checkConnectivity,
     ClaimTransactionExecutor? runTransaction,
     DateTime Function()? clock,
+    Duration transactionTimeout = const Duration(seconds: 12),
   }) : _firestore = firestore,
        _checkConnectivity =
            checkConnectivity ?? (() => Connectivity().checkConnectivity()),
        _customRunTransaction = runTransaction,
-       _clock = clock ?? DateTime.now;
+       _clock = clock ?? DateTime.now,
+       _transactionTimeout = transactionTimeout;
 
   final FirebaseFirestore? _firestore;
   final ClaimConnectivityChecker _checkConnectivity;
   final ClaimTransactionExecutor? _customRunTransaction;
   final DateTime Function() _clock;
+  final Duration _transactionTimeout;
 
   /// Claims [orderIds] for [member] using a Firestore Transaction.
   ///
@@ -455,6 +465,7 @@ class OrderClaimService {
               assignedToName: normalizedMember.displayName,
               updatedBy: normalizedMember.uid,
               updatedAt: nowUtc,
+              lastAlertMessage: null,
             ),
           );
         }
@@ -468,14 +479,25 @@ class OrderClaimService {
           claimedOrders: claimedOrders,
           conflicts: conflicts,
         );
-      });
+      }).timeout(_transactionTimeout);
     } on ClaimOrdersException {
       rethrow;
+    } on TimeoutException {
+      throw const ClaimOrdersException(
+        ClaimOrdersErrorCode.networkRequired,
+        kNetworkRequiredToClaimMessage,
+      );
     } on FirebaseException catch (error) {
       if (error.code == 'unavailable' || error.code == 'deadline-exceeded') {
         throw const ClaimOrdersException(
           ClaimOrdersErrorCode.networkRequired,
           kNetworkRequiredToClaimMessage,
+        );
+      }
+      if (error.code == 'aborted') {
+        throw const ClaimOrdersException(
+          ClaimOrdersErrorCode.contentionAborted,
+          'Có người nhà khác đang thao tác cùng lúc. Vui lòng bấm thử lại.',
         );
       }
       if (error.code == 'permission-denied' ||

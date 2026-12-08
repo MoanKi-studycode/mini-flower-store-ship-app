@@ -140,13 +140,16 @@ class OrderListScreen extends ConsumerWidget {
             TextButton(
               key: const Key('order_list_toggle_select_all_btn'),
               style: TextButton.styleFrom(foregroundColor: Colors.white),
-              onPressed: () {
-                if (allSelected) {
-                  selectionNotifier.clearSelection();
-                } else {
-                  selectionNotifier.selectAll(currentOrders);
-                }
-              },
+              onPressed: claimState.isClaiming
+                  ? null
+                  : () {
+                      claimNotifier.clearError();
+                      if (allSelected) {
+                        selectionNotifier.clearSelection();
+                      } else {
+                        selectionNotifier.selectAll(currentOrders);
+                      }
+                    },
               child: Text(allSelected ? 'Bỏ chọn' : 'Chọn hết'),
             ),
         ],
@@ -251,9 +254,17 @@ class OrderListScreen extends ConsumerWidget {
                       key: ValueKey<String>(order.id),
                       order: order,
                       isSelected: selection.isSelected(order.id),
-                      onToggleSelected: () =>
-                          selectionNotifier.toggle(order.id),
+                      onToggleSelected: () {
+                        if (claimState.isClaiming) {
+                          return;
+                        }
+                        claimNotifier.clearError();
+                        selectionNotifier.toggle(order.id);
+                      },
                       onEditTap: () {
+                        if (claimState.isClaiming) {
+                          return;
+                        }
                         final router = GoRouter.maybeOf(context);
                         if (router != null) {
                           router.push(AppRoutes.editOrderPath(order.id));
