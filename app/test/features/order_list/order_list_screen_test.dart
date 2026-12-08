@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/models/order.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
@@ -256,5 +257,168 @@ void main() {
         expect(state.syncNotice, contains('1 đơn bạn vừa tích chọn'));
       },
     );
+
+    testWidgets(
+      'blocks claiming when offline and shows exact required Vietnamese message',
+      (tester) async {
+        final order1 = _pendingOrder(
+          id: 'ord-1',
+          addressText: '23 Trần Phú, Nha Trang',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
+        );
+        final repo = PendingOrdersRepository(
+          clock: () => DateTime.utc(2026, 12, 7, 8, 30),
+          watchRawPendingOrders: () => Stream<List<Order>>.value(<Order>[order1]),
+        );
+        final claimService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.none,
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pendingOrdersRepositoryProvider.overrideWithValue(repo),
+              orderClaimServiceProvider.overrideWithValue(claimService),
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-anh', displayName: 'Anh'),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const OrderListScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('pending_order_checkbox_ord-1')));
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const Key('order_list_start_delivery_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('order_list_claim_error_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Cần có mạng để nhận đơn, tránh giao trùng với người nhà'),
+          findsAtLeastNWidgets(1),
+        );
+      },
+    );
+
+    testWidgets(
+      'shows family member name in partial claim dialog and triggers onOrdersClaimed for valid orders',
+      (tester) async {
+        final order1 = _pendingOrder(
+          id: 'ord-1',
+          addressText: '23 Trần Phú, Nha Trang',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
+        );
+        final order2 = _pendingOrder(
+          id: 'ord-2',
+          addressText: '15 Lê Thánh Tôn, Nha Trang',
+          scheduledAt: DateTime.utc(2026, 12, 7, 9, 30),
+        );
+        final repo = PendingOrdersRepository(
+          clock: () => DateTime.utc(2026, 12, 7, 8, 30),
+          watchRawPendingOrders: () =>
+              Stream<List<Order>>.value(<Order>[order1, order2]),
+        );
+
+        final docs = <String, Map<String, dynamic>>{
+          'ord-1': order1
+              .copyWith(
+                status: OrderStatus.delivering,
+                assignedTo: 'uid-bo',
+                assignedToName: 'Bố',
+              )
+              .toFirestore(),
+          'ord-2': order2.toFirestore(),
+        };
+
+        final claimService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          clock: () => DateTime.utc(2026, 12, 7, 8, 35),
+          runTransaction: (body) async {
+            final tx = _TestClaimTransactionHandle(docs);
+            return body(tx);
+          },
+        );
+
+        ClaimOrdersResult? claimedOutcome;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pendingOrdersRepositoryProvider.overrideWithValue(repo),
+              orderClaimServiceProvider.overrideWithValue(claimService),
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-anh', displayName: 'Anh'),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: OrderListScreen(
+                onOrdersClaimed: (result) => claimedOutcome = result,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('pending_order_checkbox_ord-1')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('pending_order_checkbox_ord-2')));
+        await tester.pump();
+
+        await tester.tap(
+          find.byKey(const Key('order_list_start_delivery_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(claimedOutcome, isNotNull);
+        expect(claimedOutcome!.claimedOrderIds, <String>['ord-2']);
+        expect(claimedOutcome!.alreadyClaimedIds, <String>['ord-1']);
+        expect(
+          find.byKey(const Key('order_list_partial_claim_dialog')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('đã được Bố nhận'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('order_list_partial_claim_continue_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('order_list_partial_claim_dialog')),
+          findsNothing,
+        );
+      },
+    );
   });
+}
+
+class _TestClaimTransactionHandle implements ClaimOrderTransactionHandle {
+  _TestClaimTransactionHandle(this._docs);
+
+  final Map<String, Map<String, dynamic>> _docs;
+
+  @override
+  Future<Map<String, dynamic>?> getOrderData(String orderId) async {
+    final data = _docs[orderId];
+    return data == null ? null : Map<String, dynamic>.from(data);
+  }
+
+  @override
+  void updateOrderFields(String orderId, Map<String, dynamic> fields) {
+    _docs[orderId]?.addAll(fields);
+  }
 }
