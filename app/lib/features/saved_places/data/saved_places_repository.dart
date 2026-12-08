@@ -1,5 +1,10 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/firebase/firestore_constants.dart';
+import 'package:flower_ship_app/core/media/pending_upload_queue.dart';
+import 'package:flower_ship_app/core/models/firestore_parsing.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/models/saved_place.dart';
 import 'package:flutter/foundation.dart';
@@ -47,43 +52,13 @@ class SavedPlaceDraft {
 }
 
 /// Normalizes a search query or Vietnamese field text to lowercase ASCII
-/// without diacritics so searches match with or without accents.
-String normalizeSavedPlaceSearchText(String input) {
-  const accented =
-      'àáạảãâầấậẩẫăằắặẳẵ'
-      'èéẹẻẽêềếệểễ'
-      'ìíịỉĩ'
-      'òóọỏõôồốộổỗơờớợởỡ'
-      'ùúụủũưừứựửữ'
-      'ỳýỵỷỹ'
-      'đ';
-  const unaccented =
-      'aaaaaaaaaaaaaaaaa'
-      'eeeeeeeeeee'
-      'iiiii'
-      'ooooooooooooooooo'
-      'uuuuuuuuuuu'
-      'yyyyy'
-      'd';
-
-  final lower = input.toLowerCase().replaceAll(RegExp(r'[\u0300-\u036f]'), '');
-  final buffer = StringBuffer();
-  for (var i = 0; i < lower.length; i++) {
-    final char = lower[i];
-    final idx = accented.indexOf(char);
-    buffer.write(idx >= 0 ? unaccented[idx] : char);
-  }
-  return buffer.toString().trim();
-}
+/// without diacritics (delegating to shared [stripVietnameseDiacritics]).
+String normalizeSavedPlaceSearchText(String input) =>
+    stripVietnameseDiacritics(input).trim();
 
 /// Strips non-digit characters from a phone string and normalizes `+84` to `0`.
-String normalizePhoneDigits(String input) {
-  final digits = input.replaceAll(RegExp(r'[^0-9]'), '');
-  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 11) {
-    return '0${digits.substring(2)}';
-  }
-  return digits;
-}
+String normalizePhoneDigits(String input) =>
+    normalizeVietnamesePhoneDigits(input);
 
 /// Filters [places] by Vietnamese phone number, place name, address, note, or
 /// pre-computed `searchKeywords`, sorted newest-updated first.
@@ -153,17 +128,25 @@ typedef WriteSavedPlaceCallback = Future<void> Function(SavedPlace place);
 /// Injectable deleter for removing a saved place by ID.
 typedef DeleteSavedPlaceCallback = Future<void> Function(String placeId);
 
+/// Injectable connectivity checker for offline-safe Firestore writes.
+typedef SavedPlacesConnectivityChecker =
+    Future<List<ConnectivityResult>> Function();
+
 /// Manages long-term CRUD operations on Cloud Firestore collection `saved_places`
 /// (explicitly exempt from the 15-day TTL policy).
 class SavedPlacesRepository {
   SavedPlacesRepository({
     FirebaseFirestore? firestore,
+    SavedPlacesConnectivityChecker? checkConnectivity,
+    Duration serverAckTimeout = const Duration(seconds: 4),
     RawSavedPlacesStreamFactory? watchRawSavedPlaces,
     WriteSavedPlaceCallback? writeSavedPlace,
     DeleteSavedPlaceCallback? deleteSavedPlace,
     String Function()? idGenerator,
     DateTime Function()? clock,
   }) : _firestore = firestore,
+       _customCheckConnectivity = checkConnectivity,
+       _serverAckTimeout = serverAckTimeout,
        _customWatchRawSavedPlaces = watchRawSavedPlaces,
        _customWriteSavedPlace = writeSavedPlace,
        _customDeleteSavedPlace = deleteSavedPlace,
@@ -171,6 +154,8 @@ class SavedPlacesRepository {
        _clock = clock ?? DateTime.now;
 
   final FirebaseFirestore? _firestore;
+  final SavedPlacesConnectivityChecker? _customCheckConnectivity;
+  final Duration _serverAckTimeout;
   final RawSavedPlacesStreamFactory? _customWatchRawSavedPlaces;
   final WriteSavedPlaceCallback? _customWriteSavedPlace;
   final DeleteSavedPlaceCallback? _customDeleteSavedPlace;
@@ -257,14 +242,16 @@ class SavedPlacesRepository {
     try {
       final customDelete = _customDeleteSavedPlace;
       if (customDelete != null) {
-        await customDelete(trimmed);
+        await _awaitOfflineSafeWrite(customDelete(trimmed));
         return;
       }
       final firestore = _firestore ?? FirebaseFirestore.instance;
-      await firestore
-          .collection(FirestoreCollections.savedPlaces)
-          .doc(trimmed)
-          .delete();
+      await _awaitOfflineSafeWrite(
+        firestore
+            .collection(FirestoreCollections.savedPlaces)
+            .doc(trimmed)
+            .delete(),
+      );
     } catch (_) {
       throw const SavedPlacesException(
         SavedPlacesErrorCode.deleteFailed,
@@ -334,14 +321,45 @@ class SavedPlacesRepository {
   Future<void> _persistPlace(SavedPlace place) async {
     final customWrite = _customWriteSavedPlace;
     if (customWrite != null) {
-      await customWrite(place);
+      await _awaitOfflineSafeWrite(customWrite(place));
       return;
     }
     final firestore = _firestore ?? FirebaseFirestore.instance;
-    await firestore
-        .collection(FirestoreCollections.savedPlaces)
-        .doc(place.id)
-        .set(place.toFirestore());
+    await _awaitOfflineSafeWrite(
+      firestore
+          .collection(FirestoreCollections.savedPlaces)
+          .doc(place.id)
+          .set(place.toFirestore()),
+    );
+  }
+
+  /// Avoids hanging UI waiting for Firestore server ACK when offline.
+  Future<void> _awaitOfflineSafeWrite(Future<void> writeFuture) async {
+    final online = await _isCurrentlyOnline();
+    if (!online) {
+      unawaited(writeFuture.catchError((Object _) {}));
+      return;
+    }
+    await writeFuture.timeout(_serverAckTimeout, onTimeout: () {});
+  }
+
+  Future<bool> _isCurrentlyOnline() async {
+    final customCheck = _customCheckConnectivity;
+    if (customCheck != null) {
+      try {
+        return hasNetworkConnection(await customCheck());
+      } catch (_) {
+        return true;
+      }
+    }
+    if (_customWriteSavedPlace != null || _customDeleteSavedPlace != null) {
+      return true;
+    }
+    try {
+      return hasNetworkConnection(await Connectivity().checkConnectivity());
+    } catch (_) {
+      return true;
+    }
   }
 
   String _generateId() {

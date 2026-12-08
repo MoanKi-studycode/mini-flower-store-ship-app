@@ -116,8 +116,11 @@ class _SavedPlacesScreenState extends ConsumerState<SavedPlacesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final totalCount =
+        ref.watch(savedPlacesStreamProvider).asData?.value.length ?? 0;
     final filteredAsync = ref.watch(filteredSavedPlacesProvider);
     final query = ref.watch(savedPlacesSearchQueryProvider);
+    final filteredCount = filteredAsync.asData?.value.length ?? 0;
     final actionState = ref.watch(savedPlacesActionControllerProvider);
     final actionNotifier = ref.read(
       savedPlacesActionControllerProvider.notifier,
@@ -194,7 +197,10 @@ class _SavedPlacesScreenState extends ConsumerState<SavedPlacesScreen> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Lưu lâu dài — không bị tự động xóa sau 15 ngày',
+                        query.trim().isNotEmpty
+                            ? 'Hiển thị $filteredCount / $totalCount địa điểm quen'
+                            : 'Lưu lâu dài ($totalCount địa điểm) — không bị xóa sau 15 ngày',
+                        key: const Key('saved_places_count_label'),
                         style: textTheme.bodySmall?.copyWith(
                           color: colorScheme.primary,
                           fontWeight: FontWeight.w600,

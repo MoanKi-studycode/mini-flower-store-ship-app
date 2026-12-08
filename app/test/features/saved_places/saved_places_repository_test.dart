@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flower_ship_app/core/models/firestore_parsing.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/models/saved_place.dart';
 import 'package:flower_ship_app/features/saved_places/saved_places.dart';
@@ -210,5 +214,68 @@ void main() {
         ),
       );
     });
+
+    test(
+      'buildSearchKeywords folds NFD Vietnamese diacritics, preserves compact phone from +84/formatted inputs, and enforces 50-token cap',
+      () {
+        // NFD decomposed Vietnamese ("Đường Phố Mới" with combining marks).
+        const nfdVietnamese = 'Đu\u031b\u0300o\u031bng Pho\u0302\u0301 Mo\u031b\u0301i';
+        final longAddress = List<String>.generate(
+          60,
+          (i) => 'phuong$i',
+        ).join(' ');
+
+        final keywords = buildSearchKeywords(
+          placeName: nfdVietnamese,
+          phone: '+84 905.123.456',
+          addressText: longAddress,
+        );
+
+        expect(keywords.length, kMaxSearchKeywords);
+        // Compact local phone and raw digits are preserved before long address.
+        expect(
+          keywords,
+          containsAll(<String>['0905123456', '84905123456', 'duong', 'pho', 'moi']),
+        );
+      },
+    );
+
+    test(
+      'completes create and delete immediately when offline without hanging on server ACK',
+      () async {
+        var writeDispatched = false;
+        var deleteDispatched = false;
+        final repo = SavedPlacesRepository(
+          idGenerator: () => 'place-offline',
+          clock: () => now,
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.none,
+          ],
+          writeSavedPlace: (_) {
+            writeDispatched = true;
+            return Completer<void>().future;
+          },
+          deleteSavedPlace: (_) {
+            deleteDispatched = true;
+            return Completer<void>().future;
+          },
+        );
+
+        final created = await repo.createSavedPlace(
+          const SavedPlaceDraft(
+            placeName: 'Tiệm Bánh Hoa Mai',
+            addressText: '12 Quang Trung',
+            phone: '0905 444 555',
+            lat: 12.24,
+            lng: 109.19,
+          ),
+        );
+        await repo.deleteSavedPlace(created.id);
+
+        expect(created.id, 'place-offline');
+        expect(writeDispatched, isTrue);
+        expect(deleteDispatched, isTrue);
+      },
+    );
   });
 }
