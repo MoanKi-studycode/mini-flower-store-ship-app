@@ -398,12 +398,18 @@ class DeliveryActionController extends Notifier<DeliveryActionState> {
             customPlaceName: customPlaceName,
           );
 
-      final parts = <String>['Đã hoàn thành giao đơn "${order.addressText}"'];
+      final parts = <String>[
+        result.queuedOffline
+            ? 'Đang mất mạng: đã lưu giao xong đơn "${order.addressText}" và sẽ tự đồng bộ khi có sóng'
+            : 'Đã hoàn thành giao đơn "${order.addressText}"',
+      ];
       if (result.podQueued) {
         parts.add('ảnh POD đã lưu hàng đợi đồng bộ');
       }
       if (result.savedPlace != null) {
         parts.add('đã lưu tọa độ cửa nhà vào Kho địa điểm quen');
+      } else if (result.savedPlaceFailed) {
+        parts.add('chưa lưu được Kho địa điểm quen');
       }
 
       state = state.copyWith(
@@ -411,6 +417,13 @@ class DeliveryActionController extends Notifier<DeliveryActionState> {
         infoMessage: '${parts.join(' • ')}.',
       );
       return result;
+    } on ImageCompressionException catch (error) {
+      state = state.copyWith(
+        clearBusyOrderId: true,
+        errorMessage:
+            'Không thể nén ảnh POD xuống dưới 250KB (${error.message}). Vui lòng chụp lại ảnh khác.',
+      );
+      return null;
     } catch (_) {
       state = state.copyWith(
         clearBusyOrderId: true,

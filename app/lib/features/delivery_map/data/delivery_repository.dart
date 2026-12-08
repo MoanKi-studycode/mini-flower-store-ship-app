@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/firebase/firestore_constants.dart';
 import 'package:flower_ship_app/core/media/image_compressor.dart';
 import 'package:flower_ship_app/core/media/pending_upload_queue.dart';
@@ -91,14 +92,26 @@ class CompleteDeliveryResult {
     required this.orderId,
     required this.deliveredAtUtc,
     required this.podQueued,
+    this.queuedOffline = false,
     this.savedPlace,
+    this.savedPlaceFailed = false,
   });
 
   final String orderId;
   final DateTime deliveredAtUtc;
   final bool podQueued;
+
+  /// `true` when the device had no network or server ACK timed out, so writes
+  /// were committed to Firestore's local offline cache for background sync.
+  final bool queuedOffline;
   final SavedPlace? savedPlace;
+
+  /// `true` when saving doorstep coordinates failed after `DELIVERED` succeeded.
+  final bool savedPlaceFailed;
 }
+
+/// Injectable connectivity check for offline-safe Firestore writes.
+typedef DeliveryConnectivityChecker = Future<List<ConnectivityResult>> Function();
 
 /// Injectable raw assigned orders stream for testing without Firestore mocks.
 typedef RawAssignedOrdersStreamFactory = Stream<List<Order>> Function(
@@ -137,6 +150,8 @@ class DeliveryRepository {
     FirebaseFirestore? firestore,
     PendingUploadQueue? pendingUploadQueue,
     ImageCompressor? imageCompressor,
+    DeliveryConnectivityChecker? checkConnectivity,
+    Duration serverAckTimeout = const Duration(seconds: 4),
     RawAssignedOrdersStreamFactory? watchRawAssignedOrders,
     UpdateDeliveryOrderFieldsCallback? updateOrderFields,
     SaveDoorstepPlaceCallback? saveDoorstepPlace,
@@ -147,6 +162,8 @@ class DeliveryRepository {
   }) : _firestore = firestore,
        _pendingUploadQueue = pendingUploadQueue,
        _imageCompressor = imageCompressor ?? ImageCompressor(),
+       _customCheckConnectivity = checkConnectivity,
+       _serverAckTimeout = serverAckTimeout,
        _customWatchRawAssignedOrders = watchRawAssignedOrders,
        _customUpdateOrderFields = updateOrderFields,
        _customSaveDoorstepPlace = saveDoorstepPlace,
@@ -158,6 +175,8 @@ class DeliveryRepository {
   final FirebaseFirestore? _firestore;
   final PendingUploadQueue? _pendingUploadQueue;
   final ImageCompressor _imageCompressor;
+  final DeliveryConnectivityChecker? _customCheckConnectivity;
+  final Duration _serverAckTimeout;
   final RawAssignedOrdersStreamFactory? _customWatchRawAssignedOrders;
   final UpdateDeliveryOrderFieldsCallback? _customUpdateOrderFields;
   final SaveDoorstepPlaceCallback? _customSaveDoorstepPlace;
@@ -391,8 +410,9 @@ class DeliveryRepository {
       podQueued = true;
     }
 
-    // 2. Mark order as DELIVERED (queued automatically by Firestore offline cache).
-    await _updateOrderFields(order.id, <String, dynamic>{
+    // 2. Mark order as DELIVERED (offline-safe: never hangs waiting for server
+    //    ACK in Airplane Mode — Firestore Offline Persistence queues it locally).
+    final queuedOffline = await _updateOrderFields(order.id, <String, dynamic>{
       'status': OrderStatus.delivered.firestoreValue,
       'deliveredAt': Timestamp.fromDate(nowUtc),
       'lastAlertMessage': null,
@@ -401,7 +421,10 @@ class DeliveryRepository {
     });
 
     // 3. Optionally save verified doorstep coordinates into `saved_places` (No TTL).
+    //    Non-fatal after DELIVERED succeeds so an error here never misleads the
+    //    shipper into thinking the order was not marked delivered.
     SavedPlace? savedPlace;
+    var savedPlaceFailed = false;
     if (saveDoorstepToSavedPlaces) {
       final doorstepCoord = _resolveDoorstepCoordinate(
         currentGps: currentGps,
@@ -424,8 +447,12 @@ class DeliveryRepository {
           note: _trimOrNull(order.note),
           updatedAt: nowUtc,
         );
-        await _saveDoorstepPlace(place);
-        savedPlace = place;
+        try {
+          await _saveDoorstepPlace(place);
+          savedPlace = place;
+        } catch (_) {
+          savedPlaceFailed = true;
+        }
       }
     }
 
@@ -433,7 +460,9 @@ class DeliveryRepository {
       orderId: order.id,
       deliveredAtUtc: nowUtc,
       podQueued: podQueued,
+      queuedOffline: queuedOffline,
       savedPlace: savedPlace,
+      savedPlaceFailed: savedPlaceFailed,
     );
   }
 
@@ -510,35 +539,101 @@ class DeliveryRepository {
     unawaited(queue.processQueue());
   }
 
-  Future<void> _updateOrderFields(
+  /// Writes [fields] to `orders/{orderId}` safely for both online and offline
+  /// operation. Returns `true` when queued locally offline (without blocking on
+  /// server ACK).
+  Future<bool> _updateOrderFields(
     String orderId,
     Map<String, dynamic> fields,
   ) async {
     final customUpdate = _customUpdateOrderFields;
     if (customUpdate != null) {
-      await customUpdate(orderId, fields);
-      return;
+      final online = await _isCurrentlyOnline();
+      if (!online) {
+        unawaited(customUpdate(orderId, fields).catchError((Object _) {}));
+        return true;
+      }
+      var timedOut = false;
+      await customUpdate(orderId, fields).timeout(
+        _serverAckTimeout,
+        onTimeout: () {
+          timedOut = true;
+        },
+      );
+      return timedOut;
     }
 
     final firestore = _firestore ?? FirebaseFirestore.instance;
-    await firestore
+    final writeFuture = firestore
         .collection(FirestoreCollections.orders)
         .doc(orderId)
         .update(fields);
+    return _awaitOfflineSafeFirestoreWrite(writeFuture);
   }
 
-  Future<void> _saveDoorstepPlace(SavedPlace place) async {
+  Future<bool> _saveDoorstepPlace(SavedPlace place) async {
     final customSave = _customSaveDoorstepPlace;
     if (customSave != null) {
-      await customSave(place);
-      return;
+      final online = await _isCurrentlyOnline();
+      if (!online) {
+        unawaited(customSave(place).catchError((Object _) {}));
+        return true;
+      }
+      var timedOut = false;
+      await customSave(place).timeout(
+        _serverAckTimeout,
+        onTimeout: () {
+          timedOut = true;
+        },
+      );
+      return timedOut;
     }
 
     final firestore = _firestore ?? FirebaseFirestore.instance;
-    await firestore
+    final writeFuture = firestore
         .collection(FirestoreCollections.savedPlaces)
         .doc(place.id)
         .set(place.toFirestore());
+    return _awaitOfflineSafeFirestoreWrite(writeFuture);
+  }
+
+  /// Prevents Firestore SDK writes from hanging UI indefinitely when the phone
+  /// is offline / in Airplane Mode (Firestore persists the mutation locally
+  /// immediately and syncs to server automatically once signal returns).
+  Future<bool> _awaitOfflineSafeFirestoreWrite(Future<void> writeFuture) async {
+    final online = await _isCurrentlyOnline();
+    if (!online) {
+      unawaited(writeFuture.catchError((Object _) {}));
+      return true;
+    }
+    var timedOut = false;
+    await writeFuture.timeout(
+      _serverAckTimeout,
+      onTimeout: () {
+        timedOut = true;
+      },
+    );
+    return timedOut;
+  }
+
+  Future<bool> _isCurrentlyOnline() async {
+    final customCheck = _customCheckConnectivity;
+    if (customCheck != null) {
+      try {
+        return hasNetworkConnection(await customCheck());
+      } catch (_) {
+        return true;
+      }
+    }
+    if (_customUpdateOrderFields != null || _customSaveDoorstepPlace != null) {
+      return true;
+    }
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return hasNetworkConnection(results);
+    } catch (_) {
+      return true;
+    }
   }
 
   String _generateSavedPlaceId() {

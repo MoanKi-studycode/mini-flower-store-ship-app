@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart' hide Order;
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flower_ship_app/core/models/order.dart';
 import 'package:flower_ship_app/core/models/order_enums.dart';
 import 'package:flower_ship_app/core/models/saved_place.dart';
@@ -197,6 +199,87 @@ void main() {
       expect(savedPlace!.coordSource, CoordSource.shipperVerified);
       expect(savedPlace!.phone, '0905111222');
     });
+
+    test(
+      'completes immediately in Airplane Mode without hanging on unacknowledged Firestore writes',
+      () async {
+        var orderWriteDispatched = false;
+        var savedPlaceWriteDispatched = false;
+        var podEnqueued = false;
+
+        final repo = DeliveryRepository(
+          clock: () => now,
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.none,
+          ],
+          preparePodPhoto: ({required orderId, required sourceFile}) async => (
+            localFilePath: sourceFile.path,
+            contentType: 'image/webp',
+          ),
+          enqueuePodPhoto: ({
+            required orderId,
+            required localFilePath,
+            contentType,
+          }) async {
+            podEnqueued = true;
+          },
+          // Simulate Cloud Firestore offline SDK behavior: dispatches write to
+          // local cache immediately, while the server ACK Future never resolves.
+          updateOrderFields: (orderId, fields) {
+            orderWriteDispatched = true;
+            return Completer<void>().future;
+          },
+          saveDoorstepPlace: (place) {
+            savedPlaceWriteDispatched = true;
+            return Completer<void>().future;
+          },
+          savedPlaceIdGenerator: () => 'place-offline-1',
+        );
+
+        final result = await repo.completeDelivery(
+          order: _makeOrder(id: 'ord-offline'),
+          shipperUid: 'uid-bo',
+          podPhotoFile: File('/tmp/offline_pod.webp'),
+          saveDoorstepToSavedPlaces: true,
+          currentGps: const LatLng(12.241, 109.198),
+        );
+
+        expect(result.queuedOffline, isTrue);
+        expect(result.podQueued, isTrue);
+        expect(result.savedPlace, isNotNull);
+        expect(podEnqueued, isTrue);
+        expect(orderWriteDispatched, isTrue);
+        expect(savedPlaceWriteDispatched, isTrue);
+      },
+    );
+
+    test(
+      'keeps delivery successful when saving optional doorstep SavedPlace fails',
+      () async {
+        final repo = DeliveryRepository(
+          clock: () => now,
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          updateOrderFields: (orderId, fields) async {},
+          saveDoorstepPlace: (place) async {
+            throw StateError('saved_places write failed');
+          },
+          savedPlaceIdGenerator: () => 'place-err',
+        );
+
+        final result = await repo.completeDelivery(
+          order: _makeOrder(id: 'ord-partial-save'),
+          shipperUid: 'uid-bo',
+          saveDoorstepToSavedPlaces: true,
+          currentGps: const LatLng(12.241, 109.198),
+        );
+
+        expect(result.orderId, 'ord-partial-save');
+        expect(result.savedPlace, isNull);
+        expect(result.savedPlaceFailed, isTrue);
+      },
+    );
 
     test('acknowledgeOrderAlert and dismissCancelledOrder write minimal valid updates', () async {
       final writes = <(String, Map<String, dynamic>)>[];
