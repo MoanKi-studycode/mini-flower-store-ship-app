@@ -175,7 +175,9 @@ void validateCodAmount(int codAmount, PaymentStatus paymentStatus) {
   }
 }
 
-String _stripVietnameseDiacritics(String input) {
+/// Strips Vietnamese diacritics (handling both precomposed NFC and decomposed
+/// NFD marks pasted from iOS/Zalo) and folds to lowercase ASCII.
+String stripVietnameseDiacritics(String input) {
   const accented =
       'àáạảãâầấậẩẫăằắặẳẵ'
       'èéẹẻẽêềếệểễ'
@@ -193,7 +195,8 @@ String _stripVietnameseDiacritics(String input) {
       'yyyyy'
       'd';
 
-  // Remove NFD combining marks (e.g. pasted from Zalo/iOS) before folding NFC chars.
+  // Remove NFD combining marks (including Vietnamese horn \u031b & dot \u0323)
+  // before folding precomposed NFC vowels and đ.
   final lower = input.toLowerCase().replaceAll(RegExp(r'[\u0300-\u036f]'), '');
   final buffer = StringBuffer();
   for (var i = 0; i < lower.length; i++) {
@@ -202,6 +205,16 @@ String _stripVietnameseDiacritics(String input) {
     buffer.write(idx >= 0 ? unaccented[idx] : char);
   }
   return buffer.toString();
+}
+
+/// Strips non-digits from a Vietnamese phone string and normalizes leading
+/// `84`/`+84` country codes to local `0`-prefixed digits (e.g. `0905123456`).
+String normalizeVietnamesePhoneDigits(String input) {
+  final digits = input.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 11) {
+    return '0${digits.substring(2)}';
+  }
+  return digits;
 }
 
 /// Formats an integer VND amount with dot thousands separators (e.g. `800.000đ`).
@@ -220,6 +233,10 @@ String formatVndAmount(int amount) {
 }
 
 /// Builds deduplicated, ASCII-folded search tokens (max 50) for `saved_places`.
+///
+/// Prioritizes compact normalized Vietnamese phone digits (`0905123456` even
+/// when input is `+84 905.123.456`) and place name tokens before address tokens
+/// so long addresses can never crowd out primary lookup keys.
 List<String> buildSearchKeywords({
   required String placeName,
   String? phone,
@@ -228,26 +245,49 @@ List<String> buildSearchKeywords({
   final tokens = <String>[];
   final seen = <String>{};
 
+  void addToken(String token) {
+    if (token.isEmpty || seen.contains(token)) {
+      return;
+    }
+    if (tokens.length >= kMaxSearchKeywords) {
+      return;
+    }
+    seen.add(token);
+    tokens.add(token);
+  }
+
   void addTokensFrom(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
       return;
     }
-    final normalized = _stripVietnameseDiacritics(raw);
+    final normalized = stripVietnameseDiacritics(raw);
     final parts = normalized.split(RegExp(r'[^a-z0-9]+'));
     for (final part in parts) {
-      if (part.isEmpty || seen.contains(part)) {
-        continue;
-      }
+      addToken(part);
       if (tokens.length >= kMaxSearchKeywords) {
         return;
       }
-      seen.add(part);
-      tokens.add(part);
     }
   }
 
+  // 1. Place name tokens (accentless Vietnamese ASCII).
   addTokensFrom(placeName);
-  addTokensFrom(phone);
+
+  // 2. Compact normalized phone number before address tokens so Firestore
+  //    arrayContains lookups always hit regardless of spaces, dots, or +84.
+  if (phone != null && phone.trim().isNotEmpty) {
+    final compactPhone = normalizeVietnamesePhoneDigits(phone);
+    if (compactPhone.isNotEmpty) {
+      addToken(compactPhone);
+    }
+    final rawDigits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    if (rawDigits.isNotEmpty) {
+      addToken(rawDigits);
+    }
+    addTokensFrom(phone);
+  }
+
+  // 3. Address tokens (remaining budget up to 50 tokens).
   addTokensFrom(addressText);
 
   return List<String>.unmodifiable(tokens);
