@@ -124,6 +124,28 @@ void main() {
         }
       },
     );
+
+    test(
+      'configures Android release ProGuard rules, conditional google-services, and key.properties signing',
+      () {
+        final proguardFile = File('android/app/proguard-rules.pro');
+        expect(proguardFile.existsSync(), isTrue);
+        final proguard = proguardFile.readAsStringSync();
+        expect(proguard, contains('com.flowershop.flower_ship_app.MainActivity'));
+        expect(
+          proguard,
+          contains('com.flowershop.flower_ship_app.NotificationChannels'),
+        );
+        expect(proguard, contains('-dontwarn com.google.android.play.core.**'));
+
+        final buildGradleFile = File('android/app/build.gradle.kts');
+        expect(buildGradleFile.existsSync(), isTrue);
+        final buildGradle = buildGradleFile.readAsStringSync();
+        expect(buildGradle, contains('proguard-rules.pro'));
+        expect(buildGradle, contains('com.google.gms.google-services'));
+        expect(buildGradle, contains('key.properties'));
+      },
+    );
   });
 
   group('AndroidNotificationChannelService', () {
