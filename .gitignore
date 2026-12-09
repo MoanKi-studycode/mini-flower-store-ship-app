@@ -17,6 +17,8 @@ PROMPTS_BY_ISSUE.md
 dart_defines*.json
 **/google-services.json
 **/GoogleService-Info.plist
+**/firebase_options.dart
+.firebaserc
 **/key.properties
 *.jks
 *.keystore
