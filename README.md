@@ -1,5 +1,11 @@
 # Giao Hoa Gia Đình (`mini-flower-store-ship-app`)
 
+![Platform](https://img.shields.io/badge/Platform-Android%20APK-3DDC84?logo=android&logoColor=white)
+![Flutter](https://img.shields.io/badge/Flutter-3.24%2B%20%7C%20Dart%203.5%2B-02569B?logo=flutter&logoColor=white)
+![Backend](https://img.shields.io/badge/Backend-Firebase%20Serverless%20(Blaze%20Free%20Tier)-FFCA28?logo=firebase&logoColor=black)
+![Cloud Functions](https://img.shields.io/badge/Cloud%20Functions%20v2-Node.js%2022%20%7C%20TypeScript-3178C6?logo=typescript&logoColor=white)
+![Tests](https://img.shields.io/badge/Automated%20Tests-292%20Passing%20(231%20Flutter%20%2B%2061%20Functions)-2E7D32)
+
 Ứng dụng Android nội bộ (cài trực tiếp qua file `.apk`, không tốn phí Google Play) giúp tiệm hoa gia đình **lên đơn trong 15 giây từ Zalo**, **nhận đơn chống giao trùng bằng Firestore Transaction**, **sắp tuyến Gần → Xa trên nền Goong Map**, **bắn cảnh báo đỏ tức thì khi sửa băng chữ hoặc hủy đơn giữa chừng**, và **giao hàng + chụp ảnh bằng chứng (POD) ổn định ngay cả khi mất sóng 4G**.
 
 Toàn bộ backend vận hành theo kiến trúc **Firebase Serverless (Blaze Free Tier + Google Cloud Billing Budget Alert `$1/tháng`)** — không cần thuê VPS, Docker hay duy trì server riêng.
@@ -48,7 +54,7 @@ flowchart LR
     end
 
     subgraph Firebase["Firebase Serverless (Blaze Free Tier + Budget Alert $1)"]
-        AUTH["Firebase Auth\nSĐT -> <phone>@shop.local"]
+        AUTH["Firebase Auth\nSĐT -> phone@shop.local"]
         FS[("Cloud Firestore\nRealtime + Offline Cache\nTTL 15 ngày trên orders")]
         ST[("Firebase Storage\nLifecycle xóa orders/ sau 15 ngày")]
         CF["Cloud Functions v2 (Node.js 22)\n1. notifyNewOrder\n2. notifyOrderChangedWhileDelivering"]
@@ -169,13 +175,13 @@ Thực hiện theo hướng dẫn chi tiết tại [`docs/FIREBASE_SETUP.md`](do
 3. Tạo tài khoản thành viên gia đình (`<phone>@shop.local`) và document tương ứng trong `family_members/{uid}` với `isActive: true`.
 4. Bật **Firestore TTL Policy** trên trường `expireAt` của collection `orders` và áp dụng Storage Lifecycle xóa `orders/` sau 15 ngày.
 5. Tải file `google-services.json` từ Firebase Console đặt vào `app/android/app/google-services.json` *(file này đã nằm trong `.gitignore`, tuyệt đối không commit lên Git)*.
-6. Deploy Rules, Indexes và Cloud Functions:
+6. Deploy Firestore Rules/Indexes và Cloud Functions *(cấu hình Storage Rules & Lifecycle 15 ngày theo hướng dẫn trong [`docs/FIREBASE_SETUP.md`](docs/FIREBASE_SETUP.md))*:
    ```bash
    cd functions
    npm ci
    npm run verify
    cd ..
-   firebase deploy --only firestore,storage,functions
+   firebase deploy --only firestore,functions
    ```
 
 ### 3. Chạy app ở chế độ Debug
@@ -263,17 +269,21 @@ Trước khi đưa vào sử dụng chính thức tại tiệm hoa, cài `app-re
 
 ## Ảnh chụp màn hình (Screenshots)
 
-> *Đặt ảnh chụp màn hình thực tế từ máy Android vào `docs/screenshots/` để hiển thị trên GitHub Portfolio.*
+> *Sau khi cài `app-release.apk` lên máy Android thật, lưu 5 ảnh chụp màn hình vào `docs/screenshots/` theo đúng tên file bên dưới và bỏ comment các thẻ `![...]` để hiển thị trực tiếp trên trang chủ GitHub.*
 
-| 1. Đăng nhập (Chữ to) | 2. Lên đơn 15s + Zalo Share | 3. Danh sách đơn chờ |
-| :---: | :---: | :---: |
-| ![Màn hình Đăng nhập](docs/screenshots/01_login.png) | ![Màn hình Tạo đơn](docs/screenshots/02_create_order.png) | ![Danh sách đơn chờ](docs/screenshots/03_order_list.png) |
-| *Đăng nhập SĐT + Mật khẩu nội bộ, nút chạm `>= 48dp`* | *4 loại hoa, ảnh mẫu nén `<= 250KB`, Goong mini-map* | *Stream realtime, nhãn màu hoa & Checkbox chọn nhiều đơn* |
+| Màn hình | Tệp ảnh đề xuất | Điểm nổi bật hiển thị |
+| :--- | :--- | :--- |
+| **1. Đăng nhập (Chữ to)** | `docs/screenshots/01_login.png` | Đăng nhập SĐT + Mật khẩu nội bộ, font `>= 16sp`, nút chạm `>= 48dp` |
+| **2. Lên đơn 15s + Zalo Share** | `docs/screenshots/02_create_order.png` | 4 loại hoa, băng chữ, ảnh mẫu nén `<= 250KB`, tìm địa chỉ Goong & mini-map |
+| **3. Danh sách đơn chờ** | `docs/screenshots/03_order_list.png` | Stream realtime, ảnh mẫu hoa, nhãn màu loại hoa & Checkbox chọn nhiều đơn |
+| **4. Bản đồ Goong & Cảnh báo đỏ** | `docs/screenshots/04_delivery_map.png` | Ghim đánh số `1, 2, 3...` Gần → Xa, banner cảnh báo đỏ & hộp thoại chụp POD |
+| **5. Kho địa điểm quen** | `docs/screenshots/05_saved_places.png` | Tra cứu không dấu theo SĐT/tên quán, thêm/sửa/xóa & lưu lâu dài (No TTL) |
 
-| 4. Bản đồ Goong (Gần → Xa) & Cảnh báo đỏ | 5. Kho địa điểm quen (`saved_places`) |
-| :---: | :---: |
-| ![Bản đồ giao hàng](docs/screenshots/04_delivery_map.png) | ![Kho địa điểm quen](docs/screenshots/05_saved_places.png) |
-| *Ghim `1, 2, 3...`, banner cảnh báo đỏ & hộp thoại POD* | *Tìm nhanh không dấu theo SĐT/tên quán, lưu lâu dài* |
+<!-- Bỏ comment khối dưới sau khi thêm ảnh vào docs/screenshots/:
+| 1. Đăng nhập | 2. Lên đơn 15s | 3. Danh sách chờ | 4. Bản đồ Goong | 5. Địa điểm quen |
+| :---: | :---: | :---: | :---: | :---: |
+| ![Đăng nhập](docs/screenshots/01_login.png) | ![Tạo đơn](docs/screenshots/02_create_order.png) | ![Đơn chờ](docs/screenshots/03_order_list.png) | ![Bản đồ giao](docs/screenshots/04_delivery_map.png) | ![Địa điểm quen](docs/screenshots/05_saved_places.png) |
+-->
 
 ---
 

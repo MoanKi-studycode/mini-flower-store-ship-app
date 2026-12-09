@@ -1,6 +1,6 @@
 # flower_ship_app (Flutter Android)
 
-Ứng dụng Android quản lý và giao đơn hoa gia đình chạy trên **Firebase Serverless (Blaze Free Tier)** và nền bản đồ **Goong Map**.
+Ứng dụng Android quản lý và giao đơn hoa gia đình chạy trên **Firebase Serverless (Blaze Free Tier)** và nền bản đồ **Goong Map**. Xem tài liệu đầy đủ, sơ đồ kiến trúc và checklist triển khai tại [`../README.md`](../README.md).
 
 ## Kiểm tra cục bộ
 
