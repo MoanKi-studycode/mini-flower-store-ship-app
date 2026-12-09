@@ -121,6 +121,66 @@ void main() {
       expect(find.byIcon(Icons.visibility_off_rounded), findsOneWidget);
     });
 
+    testWidgets(
+      'enforces elder-friendly >= 48dp submit button, >= 16sp text, and blocks double-tap submit',
+      (tester) async {
+        final completer = Completer<FamilyMember>();
+        when(
+          () => mockRepo.signInWithPhoneAndPassword(
+            rawPhone: any(named: 'rawPhone'),
+            password: any(named: 'password'),
+          ),
+        ).thenAnswer((_) => completer.future);
+
+        await tester.pumpWidget(buildSubject());
+
+        final submitFinder = find.byKey(const Key('login_submit_button'));
+        final submitSize = tester.getSize(submitFinder);
+        expect(submitSize.height, greaterThanOrEqualTo(kMinTouchTargetSize));
+
+        final subtitleTheme = Theme.of(
+          tester.element(submitFinder),
+        ).textTheme.bodyLarge;
+        expect(
+          subtitleTheme?.fontSize ?? 0,
+          greaterThanOrEqualTo(kMinBodyFontSize),
+        );
+
+        await tester.enterText(
+          find.byKey(const Key('login_phone_field')),
+          '0905111222',
+        );
+        await tester.enterText(
+          find.byKey(const Key('login_password_field')),
+          'hoa2026',
+        );
+
+        // Double-tap submit rapidly while first request is still in-flight.
+        await tester.tap(submitFinder);
+        await tester.pump();
+        await tester.tap(submitFinder);
+        await tester.pump();
+
+        verify(
+          () => mockRepo.signInWithPhoneAndPassword(
+            rawPhone: '0905111222',
+            password: 'hoa2026',
+          ),
+        ).called(1);
+
+        completer.complete(
+          FamilyMember(
+            uid: 'uid-bo',
+            displayName: 'Bố',
+            phone: '0905111222',
+            isActive: true,
+            createdAt: DateTime.utc(2026, 12, 1),
+          ),
+        );
+        await tester.pumpAndSettle();
+      },
+    );
+
     test(
       'authStatusProvider stays unauthenticated while LoginController verifies isActive',
       () async {
