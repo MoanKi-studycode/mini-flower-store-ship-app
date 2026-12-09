@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flower_ship_app/core/firebase/firebase.dart';
 import 'package:flower_ship_app/core/router/router.dart';
 import 'package:flower_ship_app/core/theme/theme.dart';
@@ -29,6 +30,8 @@ class FlowerShipApp extends ConsumerStatefulWidget {
 }
 
 class _FlowerShipAppState extends ConsumerState<FlowerShipApp> {
+  StreamSubscription<RemoteMessage>? _foregroundFcmSub;
+
   @override
   void initState() {
     super.initState();
@@ -38,7 +41,44 @@ class _FlowerShipAppState extends ConsumerState<FlowerShipApp> {
       }
       final shareService = ref.read(zaloShareIntentServiceProvider);
       unawaited(shareService.start(onSharedText: _handleIncomingZaloShare));
+
+      final bootstrap = ref.read(firebaseBootstrapResultProvider);
+      if (bootstrap.initialized) {
+        _foregroundFcmSub = FirebaseMessaging.onMessage.listen(
+          _handleForegroundFcmMessage,
+          onError: (Object _) {
+            // Ignore transient foreground messaging stream errors.
+          },
+        );
+      }
     });
+  }
+
+  @override
+  void dispose() {
+    unawaited(_foregroundFcmSub?.cancel());
+    super.dispose();
+  }
+
+  void _handleForegroundFcmMessage(RemoteMessage message) {
+    final title = (message.notification?.title ?? '').trim();
+    final body =
+        (message.notification?.body ?? message.data['alertMessage']?.toString() ?? '')
+            .trim();
+    if (title.isEmpty && body.isEmpty) {
+      return;
+    }
+    final channelId = resolveOrderNotificationChannelId(message.data);
+    final notificationService = ref.read(
+      androidNotificationChannelServiceProvider,
+    );
+    unawaited(
+      notificationService.showForegroundNotification(
+        title: title.isNotEmpty ? title : 'Thông báo đơn hoa',
+        body: body,
+        channelId: channelId,
+      ),
+    );
   }
 
   void _handleIncomingZaloShare(String rawText) {
