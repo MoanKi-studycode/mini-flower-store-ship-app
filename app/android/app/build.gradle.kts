@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.flowershop.flower_ship_app"
-    compileSdk = flutter.compileSdkVersion
+    // receive_sharing_intent requires Android SDK 37+ (backward compatible).
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -26,9 +27,14 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // Internal family APK build (not distributed on Google Play).
+            // Uses debug signing by default; configure android/key.properties
+            // (gitignored) if you want a custom persistent family keystore.
             signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 }
