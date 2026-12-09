@@ -72,6 +72,38 @@ class AndroidNotificationChannelService {
       return false;
     }
   }
+
+  /// Displays a heads-up Android notification when an FCM push arrives while
+  /// the app is already open in the foreground (e.g., urgent red alert sound).
+  Future<bool> showForegroundNotification({
+    required String title,
+    required String body,
+    required String channelId,
+    int? notificationId,
+  }) async {
+    if (kIsWeb || _platform != TargetPlatform.android) {
+      return false;
+    }
+    if (title.trim().isEmpty && body.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final result = await _channel.invokeMethod<bool>(
+        'showForegroundNotification',
+        <String, dynamic>{
+          'title': title.trim(),
+          'body': body.trim(),
+          'channelId': channelId,
+          if (notificationId != null) 'notificationId': notificationId,
+        },
+      );
+      return result ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 }
 
 /// Riverpod provider exposing [AndroidNotificationChannelService].

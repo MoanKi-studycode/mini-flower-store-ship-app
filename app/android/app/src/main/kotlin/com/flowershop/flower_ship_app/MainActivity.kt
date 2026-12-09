@@ -22,6 +22,26 @@ class MainActivity : FlutterActivity() {
                     NotificationChannels.ensureChannelsCreated(this)
                     result.success(true)
                 }
+                "showForegroundNotification" -> {
+                    val title = call.argument<String>("title")?.trim().orEmpty()
+                    val body = call.argument<String>("body")?.trim().orEmpty()
+                    val channelId = call.argument<String>("channelId")?.trim()
+                        ?: NotificationChannels.NEW_ORDER_CHANNEL_ID
+                    val notificationId = call.argument<Int>("notificationId")
+                        ?: (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+                    if (title.isEmpty() && body.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val shown = NotificationChannels.showForegroundNotification(
+                        context = this,
+                        title = title,
+                        body = body,
+                        channelId = channelId,
+                        notificationId = notificationId,
+                    )
+                    result.success(shown)
+                }
                 else -> result.notImplemented()
             }
         }

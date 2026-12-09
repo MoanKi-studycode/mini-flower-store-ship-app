@@ -46,13 +46,29 @@ void main() {
       }
     });
 
-    test('declares ACTION_SEND text/plain intent-filter for Zalo share and singleTop', () {
+    test('declares ACTION_SEND text/plain inside the same intent-filter and singleTop', () {
       final xml = _stripXmlComments(mainManifestFile.readAsStringSync());
 
       expect(xml, contains('android:launchMode="singleTop"'));
-      expect(xml, contains('android.intent.action.SEND'));
-      expect(xml, contains('android.intent.category.DEFAULT'));
-      expect(xml, contains('android:mimeType="text/plain"'));
+      expect(xml, isNot(contains('android:usesCleartextTraffic="true"')));
+      expect(xml, isNot(contains('GOONG_API_KEY')));
+
+      final intentFilterMatches = RegExp(
+        r'<intent-filter[\s\S]*?</intent-filter>',
+      ).allMatches(xml);
+      final sendFilters = intentFilterMatches
+          .map((match) => match.group(0)!)
+          .where((block) => block.contains('android.intent.action.SEND'))
+          .toList(growable: false);
+
+      expect(
+        sendFilters,
+        isNotEmpty,
+        reason: 'MainActivity must declare an ACTION_SEND intent-filter',
+      );
+      final sendFilter = sendFilters.single;
+      expect(sendFilter, contains('android.intent.category.DEFAULT'));
+      expect(sendFilter, contains('android:mimeType="text/plain"'));
     });
 
     test('declares Android 11+ queries for Google Maps navigation and phone dialer', () {
@@ -132,13 +148,18 @@ void main() {
       );
     });
 
-    test('invokes MethodChannel on Android and degrades safely elsewhere', () async {
+    test('invokes MethodChannel on Android for channel setup and foreground urgent alerts', () async {
       const channel = MethodChannel(kNotificationMethodChannelName);
-      var invokedCount = 0;
+      var ensureCount = 0;
+      Map<Object?, Object?>? lastNotificationArgs;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             if (call.method == 'ensureChannelsCreated') {
-              invokedCount += 1;
+              ensureCount += 1;
+              return true;
+            }
+            if (call.method == 'showForegroundNotification') {
+              lastNotificationArgs = call.arguments as Map<Object?, Object?>?;
               return true;
             }
             return null;
@@ -153,14 +174,44 @@ void main() {
         platformOverride: TargetPlatform.android,
       );
       expect(await androidService.ensureChannelsCreated(), isTrue);
-      expect(invokedCount, 1);
+      expect(ensureCount, 1);
+
+      expect(
+        await androidService.showForegroundNotification(
+          title: 'KHẨN: ĐƠN ĐÃ BỊ HỦY',
+          body: 'Đơn 23 Trần Phú đã bị hủy',
+          channelId: kUrgentAlertChannelId,
+          notificationId: 42,
+        ),
+        isTrue,
+      );
+      expect(lastNotificationArgs?['channelId'], kUrgentAlertChannelId);
+      expect(lastNotificationArgs?['notificationId'], 42);
+
+      // Blank title + body is safely ignored without calling platform channel.
+      expect(
+        await androidService.showForegroundNotification(
+          title: '   ',
+          body: '',
+          channelId: kUrgentAlertChannelId,
+        ),
+        isFalse,
+      );
 
       final iosService = AndroidNotificationChannelService(
         channel: channel,
         platformOverride: TargetPlatform.iOS,
       );
       expect(await iosService.ensureChannelsCreated(), isFalse);
-      expect(invokedCount, 1);
+      expect(
+        await iosService.showForegroundNotification(
+          title: 'Test',
+          body: 'Body',
+          channelId: kUrgentAlertChannelId,
+        ),
+        isFalse,
+      );
+      expect(ensureCount, 1);
     });
   });
 }

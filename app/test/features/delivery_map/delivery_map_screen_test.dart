@@ -18,8 +18,8 @@ Order _deliveringOrder({
   required String id,
   OrderStatus status = OrderStatus.delivering,
   required String addressText,
-  required double lat,
-  required double lng,
+  double? lat,
+  double? lng,
   FlowerType flowerType = FlowerType.wreath,
   String? bannerText,
   String? lastAlertMessage,
@@ -351,6 +351,57 @@ void main() {
         streamController.addError(StateError('stream offline'));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('delivery_retry_btn')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'handles unlocated order gracefully and displays clear error when tapping Directions',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2200);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final unlocatedOrder = _deliveringOrder(
+          id: 'ord-no-pin',
+          addressText: 'Hẻm 15 đường mới chưa có ghim',
+          lat: null,
+          lng: null,
+        );
+        final repo = DeliveryRepository(
+          clock: () => DateTime.utc(2026, 12, 8, 9, 0),
+          watchRawAssignedOrders: (_) =>
+              Stream<List<Order>>.value(<Order>[unlocatedOrder]),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-bo', displayName: 'Bố'),
+              ),
+              deliveryRepositoryProvider.overrideWithValue(repo),
+              shipperLocationFetcherProvider.overrideWithValue(
+                () async => const LatLng(12.2388, 109.1967),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const DeliveryMapScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Chưa có ghim bản đồ'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('delivery_order_directions_btn_ord-no-pin')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('delivery_error_banner')), findsOneWidget);
+        expect(find.textContaining('chưa có tọa độ'), findsOneWidget);
       },
     );
   });
