@@ -18,8 +18,8 @@ Order _deliveringOrder({
   required String id,
   OrderStatus status = OrderStatus.delivering,
   required String addressText,
-  required double lat,
-  required double lng,
+  double? lat,
+  double? lng,
   FlowerType flowerType = FlowerType.wreath,
   String? bannerText,
   String? lastAlertMessage,
@@ -261,6 +261,147 @@ void main() {
         expect(firestoreUpdates.last.$1, 'ord-near');
         expect(firestoreUpdates.last.$2['status'], 'PENDING');
         expect(firestoreUpdates.last.$2['assignedTo'], isNull);
+      },
+    );
+
+    testWidgets(
+      'renders empty state, error retry state, GPS-fallback warning, and acknowledges red edit alert',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2200);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final streamController = StreamController<List<Order>>.broadcast();
+        addTearDown(streamController.close);
+
+        final updates = <(String, Map<String, dynamic>)>[];
+        final repo = DeliveryRepository(
+          clock: () => DateTime.utc(2026, 12, 8, 9, 0),
+          watchRawAssignedOrders: (_) => streamController.stream,
+          updateOrderFields: (orderId, fields) async {
+            updates.add((orderId, fields));
+          },
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-bo', displayName: 'Bố'),
+              ),
+              deliveryRepositoryProvider.overrideWithValue(repo),
+              // Simulate unavailable GPS -> falls back gracefully with warning bar.
+              shipperLocationFetcherProvider.overrideWithValue(() async => null),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const DeliveryMapScreen(),
+            ),
+          ),
+        );
+
+        // 1. Empty state when shipper has no active orders.
+        streamController.add(const <Order>[]);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('delivery_empty_text')), findsOneWidget);
+        expect(
+          find.byKey(const Key('delivery_go_order_list_btn')),
+          findsOneWidget,
+        );
+
+        // 2. Emit order with red edit alert + verify GPS fallback warning & >= 48dp buttons.
+        final alertOrder = _deliveringOrder(
+          id: 'ord-alert',
+          addressText: '88 Lê Lợi, Nha Trang',
+          lat: 12.2485,
+          lng: 109.1930,
+          lastAlertMessage: 'CHÚ Ý: Đổi băng chữ thành Công ty Minh Anh!',
+        );
+        streamController.add(<Order>[alertOrder]);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('delivery_gps_warning_bar')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('delivery_order_red_alert_ord-alert')),
+          findsOneWidget,
+        );
+
+        final directionsSize = tester.getSize(
+          find.byKey(const Key('delivery_order_directions_btn_ord-alert')),
+        );
+        final completeSize = tester.getSize(
+          find.byKey(const Key('delivery_order_complete_btn_ord-alert')),
+        );
+        expect(directionsSize.height, greaterThanOrEqualTo(kMinTouchTargetSize));
+        expect(completeSize.height, greaterThanOrEqualTo(kMinTouchTargetSize));
+
+        // Acknowledge red edit alert -> clears lastAlertMessage.
+        await tester.tap(
+          find.byKey(const Key('delivery_order_ack_alert_ord-alert')),
+        );
+        await tester.pumpAndSettle();
+        expect(updates.last.$1, 'ord-alert');
+        expect(updates.last.$2['lastAlertMessage'], isNull);
+
+        // 3. Stream error renders elder-friendly retry button.
+        streamController.addError(StateError('stream offline'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('delivery_retry_btn')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'handles unlocated order gracefully and displays clear error when tapping Directions',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2200);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final unlocatedOrder = _deliveringOrder(
+          id: 'ord-no-pin',
+          addressText: 'Hẻm 15 đường mới chưa có ghim',
+          lat: null,
+          lng: null,
+        );
+        final repo = DeliveryRepository(
+          clock: () => DateTime.utc(2026, 12, 8, 9, 0),
+          watchRawAssignedOrders: (_) =>
+              Stream<List<Order>>.value(<Order>[unlocatedOrder]),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-bo', displayName: 'Bố'),
+              ),
+              deliveryRepositoryProvider.overrideWithValue(repo),
+              shipperLocationFetcherProvider.overrideWithValue(
+                () async => const LatLng(12.2388, 109.1967),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const DeliveryMapScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Chưa có ghim bản đồ'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const Key('delivery_order_directions_btn_ord-no-pin')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('delivery_error_banner')), findsOneWidget);
+        expect(find.textContaining('chưa có tọa độ'), findsOneWidget);
       },
     );
   });

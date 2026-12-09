@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AndroidNotificationChannelService().ensureChannelsCreated();
   final bootstrapResult = await FirebaseBootstrap.initializeSafely();
   runApp(
     ProviderScope(

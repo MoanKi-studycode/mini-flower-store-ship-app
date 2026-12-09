@@ -10,8 +10,9 @@
         android:name="android.hardware.location.gps"
         android:required="false" />
 
-    <!-- Android 13+ runtime permission for FCM order & red alert notifications -->
+    <!-- Android 13+ runtime permission & vibration for FCM order & red alert notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <!-- Camera for flower sample & POD photos (optional hardware feature) -->
     <uses-permission android:name="android.permission.CAMERA" />

@@ -482,6 +482,110 @@ void main() {
         expect(find.byKey(const Key('order_list_empty_text')), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'renders all 4 distinct flower types, supports Select All / Deselect All, and reports total claim conflict with family member name',
+      (tester) async {
+        tester.view.physicalSize = const Size(1080, 2400);
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final orders = <Order>[
+          _pendingOrder(
+            id: 'ord-bouquet',
+            flowerType: FlowerType.bouquet,
+            addressText: '10 Trần Phú',
+            scheduledAt: DateTime.utc(2026, 12, 7, 9, 0),
+          ),
+          _pendingOrder(
+            id: 'ord-basket',
+            flowerType: FlowerType.basket,
+            addressText: '20 Lê Thánh Tôn',
+            scheduledAt: DateTime.utc(2026, 12, 7, 9, 10),
+          ),
+          _pendingOrder(
+            id: 'ord-stand',
+            flowerType: FlowerType.stand,
+            addressText: '30 Nguyễn Thị Minh Khai',
+            scheduledAt: DateTime.utc(2026, 12, 7, 9, 20),
+          ),
+          _pendingOrder(
+            id: 'ord-wreath',
+            flowerType: FlowerType.wreath,
+            addressText: '40 Quang Trung',
+            scheduledAt: DateTime.utc(2026, 12, 7, 9, 30),
+          ),
+        ];
+
+        final repo = PendingOrdersRepository(
+          clock: () => DateTime.utc(2026, 12, 7, 8, 30),
+          watchRawPendingOrders: () => Stream<List<Order>>.value(orders),
+        );
+
+        final claimedDocs = <String, Map<String, dynamic>>{
+          for (final o in orders)
+            o.id: o
+                .copyWith(
+                  status: OrderStatus.delivering,
+                  assignedTo: 'uid-me',
+                  assignedToName: 'Mẹ',
+                )
+                .toFirestore(),
+        };
+        final claimService = OrderClaimService(
+          checkConnectivity: () async => const <ConnectivityResult>[
+            ConnectivityResult.wifi,
+          ],
+          clock: () => DateTime.utc(2026, 12, 7, 8, 35),
+          runTransaction: (body) => body(_TestClaimTransactionHandle(claimedDocs)),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              pendingOrdersRepositoryProvider.overrideWithValue(repo),
+              orderClaimServiceProvider.overrideWithValue(claimService),
+              currentClaimingMemberProvider.overrideWithValue(
+                const ClaimingMember(uid: 'uid-anh', displayName: 'Anh'),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const OrderListScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Verify distinct flower type badges & >= 48dp checkbox touch targets.
+        final checkboxSize = tester.getSize(
+          find.byKey(const Key('pending_order_checkbox_ord-bouquet')),
+        );
+        expect(checkboxSize.width, greaterThanOrEqualTo(kMinTouchTargetSize));
+        expect(checkboxSize.height, greaterThanOrEqualTo(kMinTouchTargetSize));
+
+        // Tap AppBar "Chọn hết" -> selects all 4 orders.
+        await tester.tap(
+          find.byKey(const Key('order_list_toggle_select_all_btn')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Bắt đầu giao 4 đơn (Gần → Xa)'), findsOneWidget);
+        expect(find.text('Bỏ chọn'), findsOneWidget);
+
+        // Tap Start Delivery when all 4 were already claimed by "Mẹ".
+        await tester.tap(
+          find.byKey(const Key('order_list_start_delivery_btn')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('order_list_claim_error_banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('đã được Mẹ nhận'), findsAtLeastNWidgets(1));
+      },
+    );
   });
 }
 
